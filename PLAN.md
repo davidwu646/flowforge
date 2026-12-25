@@ -1,0 +1,17 @@
+# FlowForge — 开源工作流自动化平台
+
+定位：类 n8n 的自部署工作流平台，面向开发者与小团队，把重复工作（定时任务、Webhook、数据同步、通知、审批、报表）做成可视化/代码双模式流程。
+设计原则（高级工程师视角）：六边形架构、领域驱动、事件驱动、幂等与可重试、outbox 模式、可观测性优先、插件 SDK、向后兼容 API、安全默认（密钥加密存储、最小权限）。
+
+技术栈：Python 3.12 + FastAPI + SQLAlchemy 2 + PostgreSQL + Redis（队列/调度）+ React/TypeScript 前端 + Docker Compose 部署；核心引擎纯 Python 可独立测试。
+
+路线图：
+- v0.1 核心引擎：DAG 定义/校验/拓扑执行、节点上下文、重试退避、运行记录
+- v0.2 调度与触发：cron 调度、Webhook 触发、手动触发、并发控制
+- v0.3 节点库：HTTP、文件、CSV/JSON 转换、邮件、条件分支、循环、子流程
+- v0.4 持久化与 API：PostgreSQL 模型、REST API、鉴权、密钥保险库
+- v0.5 前端：流程编辑器（拖拽画布）、运行监控、日志查看
+- v0.6 插件 SDK 与生态：第三方节点开发包、示例插件、文档站
+- 持续：性能、分布式执行器、审计日志、多租户
+
+每日迭代：5 账号依次用 Codex 写不同模块，测试通过后提交 GitHub（davidwu646/flowforge 或 flowforge-platform），commit message 说明当日迭代。
