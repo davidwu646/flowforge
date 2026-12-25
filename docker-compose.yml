@@ -1,0 +1,38 @@
+services:
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      FLOWFORGE_HOST: 0.0.0.0
+      FLOWFORGE_PORT: 8000
+      # Current default: SQLite file on the named volume. Use :memory: for ephemeral storage.
+      FLOWFORGE_DB_PATH: /data/flowforge.sqlite3
+      # Empty disables API-key authentication; set via environment or a secret store in production.
+      FLOWFORGE_API_KEY: ${FLOWFORGE_API_KEY:-}
+    volumes:
+      - flowforge-data:/data
+    restart: unless-stopped
+
+  # Placeholder services: not wired into the application yet.
+  # Start them explicitly with: docker compose --profile placeholders up
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["placeholders"]
+    environment:
+      POSTGRES_DB: flowforge
+      POSTGRES_USER: flowforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-flowforge-placeholder}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["placeholders"]
+    volumes:
+      - redis-data:/data
+
+volumes:
+  flowforge-data:
+  postgres-data:
+  redis-data:

@@ -1,2 +1,511 @@
-# flowforge
-Open-source workflow automation platform — DAG engine, plugins, scheduling, observability.
+# FlowForge
+
+FlowForge 是一个开源、可自部署的工作流自动化平台，面向开发者与小团队。它把定时任务、Webhook、数据同步、通知、审批和报表等重复工作编排为可视化与代码双模式的 DAG 工作流。
+
+当前仓库包含 **v0.1 核心引擎**、**v0.3 内置节点库基础部分**与 **v0.4 持久化/应用服务/HTTP API 基础闭环**：不可变领域模型、JSON 序列化、结构校验、DAG 环检测、确定性拓扑排序、同步执行引擎、按节点 `config.kind` 分发的内置节点、零第三方依赖的内存/SQLite 仓储、事务 Outbox、密钥保险库、`WorkflowService` 应用服务、标准库 WSGI REST JSON API 与 CLI。节点 HTTP 客户端使用标准库 `urllib`，WSGI 服务使用标准库 `wsgiref`，SQLite 适配器使用标准库 `sqlite3`；核心、应用服务与 HTTP 适配均不依赖 FastAPI、SQLAlchemy 或 Redis。
+
+## 架构
+
+项目采用六边形架构与领域驱动设计，领域层不包含 I/O 或基础设施代码：
+
+```text
+src/flowforge/
+├── __init__.py              # 公共 API 与版本号
+├── py.typed                 # PEP 561 类型标记
+├── domain/
+│   ├── __init__.py          # 领域层导出
+│   ├── enums.py             # NodeType、RunStatus
+│   ├── errors.py            # 带结构化字段的异常体系
+│   ├── models.py            # Node/Edge/Workflow 不可变模型与序列化
+│   └── dag.py               # DAG 校验、拓扑排序、度数与上下游查询
+├── engine/
+    ├── __init__.py          # 引擎层导出
+    ├── handlers.py          # NodeHandler 协议与兼容 type/kind 的 HandlerRegistry
+    ├── context.py           # ExecutionContext 与安全模板解析
+    ├── retry.py             # RetryPolicy 退避、抖动与可注入睡眠
+    ├── models.py            # NodeResult、NodeRun、WorkflowRun、ErrorRecord
+    ├── events.py            # 执行事件与观察者类型
+    ├── clock.py             # 可注入系统时钟
+    └── runner.py            # FailurePolicy 与拓扑 WorkflowRunner
+├── nodes/
+│   ├── __init__.py          # register_builtin_nodes 与节点公共导出
+│   ├── catalog.py           # 节点目录元数据（kind、说明、配置 schema）
+│   ├── primitives.py        # trigger/manual、action/set_fields|transform
+│   ├── json_nodes.py        # action/json_transform
+│   ├── csv_nodes.py         # action/csv_parse、action/csv_format
+│   ├── condition.py         # condition/if 与白名单比较运算符
+│   ├── loop.py              # loop/for_each
+│   ├── delay.py             # delay/wait（可注入 sleep）
+│   ├── http_request.py      # action/http_request（urllib、SSRF、可注入 transport）
+│   ├── paths.py             # 安全路径与引用解析
+│   └── errors.py            # 节点与 HTTP 结构化错误
+├── persistence/
+│   ├── __init__.py          # 持久化公共 API 导出
+│   ├── protocols.py         # WorkflowRepository/RunRepository/OutboxStore/SecretVault
+│   ├── memory.py            # 线程安全内存仓储与 Outbox（深拷贝隔离）
+│   ├── sqlite.py            # sqlite3 迁移、JSON 列、事务与原子 save_run_with_events
+│   ├── models.py            # OutboxEvent 与 JSON 冻结/时间工具
+│   ├── vault.py             # 环境变量/内存 SecretVault 与 secret:// 解析
+│   └── errors.py            # 版本冲突、重复记录、密钥错误（不含密钥值）
+├── app/
+│   ├── __init__.py          # 应用层公共 API 导出
+│   ├── errors.py            # NotFound/Conflict/Validation 应用错误与 HTTP 状态码
+│   ├── service.py           # WorkflowService、Page 与运行/Outbox 编排
+│   └── wsgi.py              # 标准库 WSGI REST JSON API、鉴权与请求限制
+└── cli.py                   # python -m flowforge.cli：validate/run/nodes/serve
+```
+
+设计约束：
+
+- **零运行时依赖**：`pyproject.toml` 中 `dependencies = []`，核心领域逻辑可独立测试。
+- **可选基础设施**：FastAPI、SQLAlchemy、Redis 仅通过 `api`、`db`、`redis` extras 声明；核心不导入这些依赖，FastAPI 可挂载 WSGI 应用，SQLAlchemy/Redis 适配后续按需引入。
+- **不可变模型**：模型使用冻结数据类，节点与边集合为元组，节点配置递归冻结为只读映射/元组。
+- **结构化错误**：校验、环检测、节点查询和反序列化错误均携带 `code`、`message`、`details` 及专用属性。
+- **确定性图算法**：Kahn 拓扑排序使用最小堆稳定选择就绪节点；检测到环时通过 DFS 返回闭合环路径，例如 `a -> b -> c -> a`。
+- **兼容的 kind 分发**：`HandlerRegistry.register(NodeType, handler)` 保持原有行为；`register_kind(NodeType, kind, handler)` 可按 `config.kind` 注册多个节点。Runner 通过 `get_for_node()` 预检并在执行时分发，旧代码无需修改。
+- **安全默认**：路径与模板解析均不使用 `eval`；`http_request` 默认拒绝私网/本地地址和 URL 内嵌凭据，错误中的查询参数与敏感头会被脱敏。
+- **六边形持久化**：`WorkflowRepository`、`RunRepository`、`OutboxStore` 与 `SecretVault` 均为 `typing.Protocol` 端口；内存实现使用锁与深拷贝隔离，SQLite 实现使用参数化查询、`schema_migrations` 版本表、事务和乐观并发 `expected_version` 校验。
+- **应用边界**：`WorkflowService` 通过依赖注入组合仓储、Runner 与 `HandlerRegistry`，负责工作流校验、CRUD、同步运行以及 `WorkflowRun` 与 Outbox 事件的原子保存。
+- **零依赖 HTTP**：`create_wsgi_app()` 提供标准库 WSGI JSON API；鉴权使用 `hmac.compare_digest`，健康检查公开，错误统一为结构化 JSON。
+
+标识符约束：工作流、节点和边端点 ID 必须匹配 `^[A-Za-z][A-Za-z0-9_-]{0,63}$`。节点配置必须是 JSON 兼容值（有限浮点数、字符串、布尔值、`null`、对象与数组）。
+
+## 快速开始
+
+要求 Python 3.12 或更高版本。核心引擎无需安装任何第三方包：
+
+```bash
+PYTHONPATH=src python3 - <<'PY'
+from flowforge import EdgeDefinition, NodeDefinition, NodeType, WorkflowDefinition
+
+workflow = WorkflowDefinition(
+    id="hello-flow",
+    name="Hello Flow",
+    nodes=(
+        NodeDefinition(id="start", type=NodeType.TRIGGER, name="Manual trigger"),
+        NodeDefinition(
+            id="notify",
+            type=NodeType.ACTION,
+            name="Send notification",
+            config={"channel": "ops", "retries": 2},
+        ),
+    ),
+    edges=(EdgeDefinition(source="start", target="notify"),),
+)
+
+print(workflow.topological_sort())  # ('start', 'notify')
+print(workflow.entry_nodes, workflow.exit_nodes)
+
+payload = workflow.to_dict()
+assert WorkflowDefinition.from_dict(payload) == workflow
+PY
+```
+
+以可编辑模式安装及按需启用可选 extras（当前核心运行不需要）：
+
+```bash
+python3 -m pip install -e .
+python3 -m pip install -e ".[api,db,redis]"
+```
+
+## 执行引擎示例
+
+节点处理器按 `NodeType` 注册。处理器接收 `ExecutionContext`，可返回任意
+输出值或显式 `NodeResult`；返回 `NodeResult.skip(...)` 会跳过该节点并向
+下游传播，汇合节点只有在所有上游都跳过时才跳过。上游成功节点的输出会
+汇聚为 `context.node_inputs`，完整历史成功输出可通过
+`context.node_outputs` 或安全模板 `{{nodes.<id>.output.<field>}}` 访问，
+解析过程不使用 `eval`。
+
+```python
+import json
+
+from flowforge import (
+    EdgeDefinition,
+    HandlerRegistry,
+    NodeDefinition,
+    NodeResult,
+    NodeType,
+    RetryPolicy,
+    WorkflowDefinition,
+    WorkflowRunner,
+)
+
+workflow = WorkflowDefinition(
+    id="order-sync",
+    name="Order Sync",
+    nodes=(
+        NodeDefinition(id="fetch", type=NodeType.TRIGGER),
+        NodeDefinition(id="check", type=NodeType.CONDITION),
+        NodeDefinition(
+            id="notify",
+            type=NodeType.ACTION,
+            config={"message": "order {{nodes.check.output.order_id}} ready"},
+        ),
+    ),
+    edges=(
+        EdgeDefinition(source="fetch", target="check"),
+        EdgeDefinition(source="check", target="notify"),
+    ),
+)
+
+registry = HandlerRegistry()
+registry.register(NodeType.TRIGGER, lambda context: {"orders": context.inputs["orders"]})
+registry.register(
+    NodeType.CONDITION,
+    lambda context: (
+        NodeResult.skip("no orders")
+        if not context.node_inputs["fetch"]["orders"]
+        else {"order_id": context.node_inputs["fetch"]["orders"][0]}
+    ),
+)
+registry.register(NodeType.ACTION, lambda context: {"sent": context.config["message"]})
+
+events = []
+runner = WorkflowRunner(
+    registry,
+    failure_policy="continue-on-error",  # 或 "fail-fast"
+    retry_policy=RetryPolicy(
+        max_attempts=3,
+        initial_delay=0.1,
+        multiplier=2.0,
+        max_delay=2.0,
+        jitter=0.2,
+    ),
+    timeout=30.0,
+    observers=[events.append],
+)
+
+run = runner.run(workflow, {"orders": ["ord-1001"]}, run_id="sync-2026-01-01")
+print(run.status, run.run_id)  # succeeded sync-2026-01-01
+print(run.node_runs["notify"].idempotency_key)  # order-sync:sync-2026-01-01:notify
+print([event.event_type.value for event in events])
+print(json.dumps(run.to_dict(), ensure_ascii=False)[:120])
+```
+
+`idempotency_key` 的生成规则为 `<workflow_id>:<run_id>:<node_id>`，重试共享
+同一个键；未传入 `run_id` 时 Runner 自动生成唯一 ID。`WorkflowRun` 与
+`NodeRun` 记录状态、起止时间、耗时、尝试次数、输入输出及结构化错误，
+并可完整 `to_dict()` 序列化。同步执行下超时通过可注入时钟检查，至少保证
+节点前后与重试等待期间不会越过 deadline。
+
+## 内置节点库
+
+`NodeType` 仍是触发、动作、条件、循环、延迟、子流程的高层分类；内置节点在
+`config.kind` 中指定具体实现。使用 `register_builtin_nodes(registry)` 可一次注册
+全部内置节点。测试可注入 `sleep_fn`、`transport` 或 `opener`，不会发起真实网络请求。
+
+| NodeType | kind | 说明 | 关键配置 |
+|---|---|---|---|
+| `trigger` | `manual` | 将运行输入深拷贝后透传 | 无 |
+| `action` | `set_fields` | 字段映射、常量与安全模板引用 | `fields`、`mode`（`replace`/`merge`）、`source`、`unresolved` |
+| `action` | `transform` | `set_fields` 的等价别名 | `fields` 或 `mapping` |
+| `action` | `json_transform` | 安全 JSON 路径提取、过滤、重命名与投影 | `source`、`extract`、`filter`、`rename`、`output` |
+| `action` | `csv_parse` | 解析 CSV，支持表头、类型推断与错误行策略 | `text`、`delimiter`、`has_header`、`headers`、`infer_types`、`on_error` |
+| `action` | `csv_format` | 将对象或数组行格式化为 CSV | `rows`、`delimiter`、`headers`、`include_header` |
+| `condition` | `if` | 白名单比较；默认假分支返回 `NodeResult.skip("condition_false")` | `source`/`field`、`operator`、`value`、`checks`、`combine`、`skip_on_false` |
+| `loop` | `for_each` | 对列表逐项执行简单字段提取/映射并汇总 | `items`、`fields`/`mapping`/`extract`、`max_items`（默认 1000，最大 10000） |
+| `delay` | `wait` | 等待指定秒数，校验非负且不超过上限（默认 300 秒） | `seconds` |
+| `action` | `http_request` | 标准库 `urllib` HTTP(S) 请求、状态码与 JSON/文本解析 | `method`、`url`、`headers`、`body`/`json_body`、`timeout`、`response`、`raise_for_status`、`allow_private` |
+
+`condition/if` 的运算符白名单：`eq`、`ne`、`gt`、`gte`、`lt`、`lte`、
+`contains`、`not_contains`、`starts_with`、`ends_with`、`in`、`not_in`、
+`exists`、`is_null`、`truthy`、`falsy`、`matches`。条件成立时输出
+`{"branch": "true", "matched": true, ...}`；条件不成立且 `skip_on_false=true`
+（默认）时返回 `NodeResult.skip("condition_false")`，Runner 会按既有跳过机制标记
+该节点并向下游传播 `upstream_skipped`，因此适合用单一 `if` 节点在其后门控分支。
+若需要显式输出 `branch="false"` 继续执行，可设置 `skip_on_false=false`。
+
+节点目录元数据可通过 `node_catalog()` 获取，每个条目包含 `key`、`node_type`、
+`kind`、`description` 与简化的 `config_schema`，便于后续插件 SDK 和前端节点面板使用：
+
+```python
+from flowforge import HandlerRegistry, node_catalog, register_builtin_nodes
+
+registry = register_builtin_nodes(HandlerRegistry())
+print(registry.registered_kinds)
+print([spec.to_dict() for spec in node_catalog()][:3])
+```
+
+### 内置节点示例
+
+下面的工作流先过滤订单，再映射字段并按条件决定是否继续。HTTP 节点示例通过注入
+`transport` 演示离线测试（生产环境省略 `transport` 即可使用标准库 `urllib`）：
+
+```python
+from flowforge import (
+    EdgeDefinition,
+    HandlerRegistry,
+    NodeDefinition,
+    WorkflowDefinition,
+    WorkflowRunner,
+    register_builtin_nodes,
+)
+
+
+class FakeResponse:
+    status = 200
+    headers = {"Content-Type": "application/json"}
+
+    def read(self, amt=None):
+        return b'{"total": 2}'
+
+    def close(self):
+        pass
+
+
+registry = register_builtin_nodes(
+    HandlerRegistry(),
+    transport=lambda request, timeout: FakeResponse(),
+    sleep_fn=lambda seconds: None,
+)
+
+workflow = WorkflowDefinition(
+    id="order-pipeline",
+    nodes=(
+        NodeDefinition(id="start", type="trigger", config={"kind": "manual"}),
+        NodeDefinition(
+            id="filter",
+            type="action",
+            config={
+                "kind": "json_transform",
+                "source": "{{inputs.data}}",
+                "extract": "orders",
+                "filter": [{"field": "status", "op": "eq", "value": "paid"}],
+                "rename": {"id": "order_id"},
+            },
+        ),
+        NodeDefinition(
+            id="fetch",
+            type="action",
+            config={
+                "kind": "http_request",
+                "url": "https://api.example.com/summary",
+                "response": "json",
+                "timeout": 5,
+            },
+        ),
+        NodeDefinition(
+            id="check",
+            type="condition",
+            config={
+                "kind": "if",
+                "source": "{{node_inputs.fetch.body}}",
+                "field": "total",
+                "operator": "gte",
+                "value": 1,
+            },
+        ),
+        NodeDefinition(
+            id="notify",
+            type="action",
+            config={
+                "kind": "set_fields",
+                "fields": {"message": "processed {{nodes.filter.output.0.order_id}}"},
+            },
+        ),
+    ),
+    edges=(
+        EdgeDefinition(source="start", target="filter"),
+        EdgeDefinition(source="filter", target="fetch"),
+        EdgeDefinition(source="fetch", target="check"),
+        EdgeDefinition(source="check", target="notify"),
+    ),
+)
+
+run = WorkflowRunner(registry).run(
+    workflow,
+    {"data": {"orders": [{"id": "o-1", "status": "paid"}]}},
+)
+print(run.status, run.outputs["notify"])
+```
+
+`http_request` 默认仅允许公网 HTTP(S) 目标，拒绝回环、私网、链路本地、保留地址、
+`localhost` 与常见本地后缀，并拒绝 URL 内嵌凭据；如需访问内网可显式设置
+`allow_private=true`。非 2xx 默认抛出结构化 `HttpStatusError`（`details` 包含
+状态码、截断响应体与脱敏后的头），设置 `raise_for_status=false` 则返回
+`{"ok": false, "status": ...}`。错误日志与异常详情会移除 URL 用户信息、查询串及
+`Authorization`/`Cookie`/`Set-Cookie` 等敏感头，避免把密钥写入日志。
+
+## 持久化与密钥
+
+`flowforge.persistence` 提供零第三方依赖的仓储、Outbox 与密钥保险库端口。内存实现适合测试与单进程运行；SQLite 实现支持文件路径或 `:memory:`，定义与运行记录以 JSON 列保存，并通过 `schema_migrations` 表管理建表迁移。`save` 返回递增的存储版本，传入 `expected_version` 可在并发更新时触发结构化 `VersionConflictError`。
+
+```python
+from datetime import datetime, timezone
+
+from flowforge import (
+    EnvSecretVault,
+    OutboxEvent,
+    RunStatus,
+    SQLiteStore,
+    WorkflowDefinition,
+    WorkflowRun,
+    resolve_config_secrets,
+)
+
+workflow = WorkflowDefinition(id="orders")
+
+with SQLiteStore("flowforge.sqlite3") as store:
+    v1 = store.workflows.save(workflow)  # 新建版本为 1
+    v2 = store.workflows.save(workflow, expected_version=v1)  # 更新版本为 2
+
+    run = WorkflowRun(
+        run_id="run-1",
+        workflow_id=workflow.id,
+        status=RunStatus.RUNNING,
+        started_at=datetime.now(timezone.utc),
+    )
+    event = OutboxEvent(
+        id="evt-1",
+        aggregate="run",
+        event_type="run.started",
+        payload={"run_id": run.run_id},
+    )
+    # 运行记录与 outbox 事件在同一事务中提交；任一步失败会整体回滚
+    store.save_run_with_events(run, [event])
+
+    claimed = store.outbox.claim(limit=10)
+    if claimed:
+        store.outbox.mark_published(claimed[0].id)
+        # 或 mark_failed(...) 写入指数退避的 next_attempt_at，租约到期后可重新 claim
+```
+
+`claim` 会原子地递增 `attempts` 并写入租约；`mark_failed` 使用 `base_delay * 2 ** (attempts - 1)`（受 `max_delay` 上限约束）计算 `next_attempt_at`。`SQLiteStore.transaction()` 可用于组合多个仓储操作，异常时整体回滚；`SQLiteRunRepository.save_run_with_events(...)` 单独使用时同样保证运行与事件原子提交。
+
+节点配置中的 `secret://name` 引用通过 `SecretVault` 解析。`EnvSecretVault` 默认按引用名读取环境变量，也可传入 `prefix="FLOWFORGE_SECRET_"`；`InMemorySecretVault` 仅用于测试。密钥值不会出现在异常、`repr` 或错误详情中：
+
+```python
+vault = EnvSecretVault()  # 读取环境变量 API_TOKEN
+config = resolve_config_secrets(
+    {"headers": {"Authorization": "Bearer secret://API_TOKEN"}},
+    vault,
+)
+# 仅完整字符串 "secret://name" 会被解析；嵌入文本中的引用保持原样
+```
+
+## 应用服务与 HTTP API
+
+`flowforge.app` 提供应用服务与 WSGI 适配器，公共 API 同时从 `flowforge` 顶层导出。`WorkflowService` 注入工作流/运行仓储、`WorkflowRunner` 与 `HandlerRegistry`，统一将领域错误映射为结构化应用错误：`NotFoundError` → HTTP 404、`ConflictError` → HTTP 409、`ValidationError` → HTTP 422。
+
+```python
+from flowforge import (
+    HandlerRegistry,
+    SQLiteStore,
+    WorkflowRunner,
+    WorkflowService,
+    create_wsgi_app,
+    register_builtin_nodes,
+)
+
+registry = register_builtin_nodes(HandlerRegistry())
+runner = WorkflowRunner(registry)
+with SQLiteStore("flowforge.sqlite3") as store:
+    service = WorkflowService(store, runner, registry)
+    app = create_wsgi_app(service, api_key="replace-me")  # 传 None 可关闭鉴权
+```
+
+`create_wsgi_app(service, api_key=None, max_body_bytes=1_048_576)` 暴露以下 REST JSON 路由：
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /health` | 健康检查，不受 API Key 保护 |
+| `GET /api/v1/nodes` | 内置节点目录 |
+| `POST /api/v1/workflows` | 创建并校验工作流，成功返回 201 |
+| `GET /api/v1/workflows` | 工作流分页列表，支持 `limit`、`offset` |
+| `GET /api/v1/workflows/{id}` | 获取工作流 |
+| `PUT /api/v1/workflows/{id}` | 更新工作流；可选 `If-Match: "<version>"` 做乐观并发校验 |
+| `DELETE /api/v1/workflows/{id}` | 删除工作流，成功返回 204 |
+| `POST /api/v1/workflows/{id}/runs` | 同步触发运行，保存 `WorkflowRun` 与 Outbox 事件，返回 201 |
+| `GET /api/v1/runs` | 运行记录分页列表，支持 `workflow_id`、`status`、`started_after`、`started_before`、`finished_after`、`finished_before`、`limit`、`offset` |
+| `GET /api/v1/runs/{id}` | 获取运行记录 |
+
+除 `/health` 外，配置 `api_key` 后所有请求需携带 `X-API-Key: <key>` 或 `Authorization: Bearer <key>`。服务端使用 `hmac.compare_digest` 比较，未授权响应固定为 401，不回显请求或配置中的密钥。请求体超过 `max_body_bytes` 返回 413；非法 JSON 返回 400；请求体不是对象返回 422。错误响应格式统一：
+
+```json
+{
+  "error": {
+    "code": "NOT_FOUND",
+    "message": "Workflow 'missing' was not found",
+    "details": {"resource": "workflow", "id": "missing"}
+  }
+}
+```
+
+触发运行时可传包装对象（推荐）或直接传输入对象：
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/workflows/orders/runs \
+  -H "X-API-Key: $FLOWFORGE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"inputs": {"name": "Ada"}, "run_id": "run-2026-01-01"}'
+```
+
+如果环境已安装可选 `api` extra，也可将 WSGI 应用挂载到 FastAPI，而核心包不会导入 FastAPI：
+
+```python
+from fastapi import FastAPI
+from starlette.middleware.wsgi import WSGIMiddleware
+
+app = FastAPI()
+app.mount("/", WSGIMiddleware(create_wsgi_app(service)))
+```
+
+## CLI
+
+`python -m flowforge.cli` 提供以下命令：
+
+```bash
+PYTHONPATH=src python3 -m flowforge.cli validate workflow.json
+PYTHONPATH=src python3 -m flowforge.cli run workflow.json --input '{"name": "Ada"}'
+PYTHONPATH=src python3 -m flowforge.cli nodes
+PYTHONPATH=src python3 -m flowforge.cli serve
+```
+
+- `validate <file.json>`：解析 JSON、校验 DAG 结构并检查内置节点 handler；成功输出摘要。
+- `run <file.json> [--input JSON]`：使用内置节点与内存仓储执行工作流，输出完整运行 JSON。
+- `nodes`：输出内置节点目录 JSON。
+- `serve`：用标准库 `wsgiref` 启动 API；读取 `FLOWFORGE_HOST`（默认 `127.0.0.1`）、`FLOWFORGE_PORT`（默认 `8000`）、`FLOWFORGE_API_KEY`（未设置则关闭鉴权）与 `FLOWFORGE_DB_PATH`（默认 `:memory:`）。启动日志不会输出 API Key。
+
+退出码约定：`0` 成功；`1` 运行失败或服务运行错误；`2` 参数、输入 JSON、工作流校验或配置错误；`130` 用户中断。
+
+## Docker
+
+`Dockerfile` 基于 `python:3.12-slim`，以非 root 用户 `flowforge` 运行，并内置访问 `/health` 的 `HEALTHCHECK`。默认使用 SQLite 文件持久化：
+
+```bash
+FLOWFORGE_API_KEY=replace-me docker compose up --build
+```
+
+Compose 中 `app` 将 SQLite 保存到命名卷 `/data/flowforge.sqlite3`；设置 `FLOWFORGE_DB_PATH=:memory:` 可切换为进程内存存储。`postgres` 与 `redis` 目前仅作为占位服务，尚未接入应用，默认不启动；需要时可执行 `docker compose --profile placeholders up`。生产部署应通过环境变量或密钥管理器提供 `FLOWFORGE_API_KEY` 与 `POSTGRES_PASSWORD`。
+
+## 运行测试
+
+测试仅使用标准库 `unittest`，在仓库根目录执行：
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
+
+测试覆盖领域模型、执行引擎、内置节点、持久化、应用服务、WSGI API 与 CLI：标识符与图结构校验、序列化、拓扑排序、
+兼容 type/kind 的处理器注册、上下文模板安全解析、分支合并、跳过传播、重试退避、
+事件顺序、幂等键、超时检查、运行记录序列化，以及 `set_fields`/`json_transform`/
+`csv_parse`/`csv_format`/`if`/`for_each`/`wait`/`http_request` 的成功与错误路径；
+持久化测试还覆盖内存/SQLite CRUD、分页与时间/状态筛选、乐观并发冲突、SQLite
+迁移与事务回滚、Outbox 生命周期/退避、原子 `save_run_with_events` 与密钥不泄漏
+（SSRF、注入式 transport 与 opener、非 2xx、超时、密钥脱敏等）；应用测试覆盖服务 CRUD、
+校验与冲突、运行+Outbox 原子保存、WSGI 鉴权/错误格式/分页/请求体上限，以及 CLI
+`validate`/`run`/`nodes` 退出码（测试直接调用 WSGI，不联网）。
+
+## 路线图
+
+详见 `PLAN.md`。当前状态：
+
+- **v0.1 核心引擎**：已完成（领域模型、DAG 校验、同步 Runner、重试、跳过传播、事件与运行记录）。
+- **v0.2 调度与触发**：进行中（手动触发已实现；cron、Webhook 与并发控制待实现）。
+- **v0.3 节点库**：进行中（manual/set_fields/json/csv/if/for_each/wait/http_request 已实现；邮件、子流程等待补）。
+- **v0.4 持久化与 API**：基础闭环已完成（内存/SQLite 仓储、Outbox、SecretVault、`WorkflowService`、WSGI REST API、API Key、CLI、Docker/CI）；PostgreSQL、Redis 与 SQLAlchemy 适配仍为占位。
+- **v0.5 前端**：未开始（流程编辑器、运行监控、日志查看）。
+- **v0.6 插件 SDK 与生态**：未开始（第三方节点 SDK、示例插件、文档站）。
+
+> Note: `docs/ci.yml` is the GitHub Actions workflow; copy it to `.github/workflows/ci.yml` to enable CI (the push token lacks `workflow` scope).

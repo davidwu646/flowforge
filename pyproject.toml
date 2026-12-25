@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flowforge"
+version = "0.1.0"
+description = "Open-source workflow automation platform with a dependency-free core DAG engine."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+authors = [{ name = "FlowForge contributors" }]
+keywords = ["workflow", "automation", "dag", "orchestration"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+api = ["fastapi>=0.115"]
+db = ["sqlalchemy>=2.0"]
+redis = ["redis>=5.0"]
+all = [
+    "fastapi>=0.115",
+    "sqlalchemy>=2.0",
+    "redis>=5.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+flowforge = ["py.typed"]
