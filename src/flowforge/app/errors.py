@@ -29,6 +29,13 @@ class ApplicationError(FlowForgeError):
         super().__init__(message, details=details)
 
 
+class BadRequestError(ApplicationError):
+    """Raised when a request is rejected with HTTP 400 and a reason."""
+
+    code = "BAD_REQUEST"
+    status_code = 400
+
+
 class NotFoundError(ApplicationError):
     """Raised when a requested workflow or run does not exist."""
 
@@ -93,6 +100,7 @@ __all__ = [
     "ApplicationError",
     "ApplicationValidationError",
     "AppValidationError",
+    "BadRequestError",
     "ConflictError",
     "NotFoundError",
     "ValidationError",

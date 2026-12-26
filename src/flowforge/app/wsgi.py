@@ -20,7 +20,12 @@ from ..persistence.errors import (
     VersionConflictError,
 )
 from .errors import ApplicationError, ValidationError
-from .service import WorkflowService
+from .service import (
+    WorkflowService,
+    enqueue_result_to_dict,
+    schedule_to_dict,
+    webhook_endpoint_to_dict,
+)
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_MAX_BODY_BYTES = 1_048_576
@@ -140,6 +145,7 @@ class FlowForgeWSGIApp:
         method = str(environ.get("REQUEST_METHOD", "GET")).upper()
         raw_path = str(environ.get("PATH_INFO", "/") or "/")
         path = raw_path.rstrip("/") or "/"
+        parts = [unquote(part) for part in path.split("/") if part]
 
         if path == "/health":
             if method != "GET":
@@ -149,6 +155,9 @@ class FlowForgeWSGIApp:
                 {"status": "ok", "service": "flowforge", "version": __version__},
             )
 
+        if len(parts) == 2 and parts[0] == "webhooks":
+            return self._receive_webhook(environ, parts[1], method)
+
         if not self._is_authorized(environ):
             return _error_response(
                 401,
@@ -157,12 +166,61 @@ class FlowForgeWSGIApp:
                 headers=(("WWW-Authenticate", "Bearer"),),
             )
 
-        parts = [unquote(part) for part in path.split("/") if part]
         if parts == ["api", "v1", "nodes"]:
             if method != "GET":
                 return self._method_not_allowed("GET")
             items = [spec.to_dict() for spec in node_catalog()]
             return self._json_response(200, {"items": items, "total": len(items)})
+
+        if parts == ["api", "v1", "schedules"]:
+            if method == "GET":
+                return self._list_schedules(environ)
+            if method == "POST":
+                return self._create_schedule(environ)
+            return self._method_not_allowed("GET, POST")
+
+        if len(parts) == 4 and parts[:3] == ["api", "v1", "schedules"]:
+            schedule_id = parts[3]
+            if method == "GET":
+                schedule = self.service.get_schedule(schedule_id)
+                return self._json_response(200, schedule_to_dict(schedule))
+            if method == "DELETE":
+                self.service.delete_schedule(schedule_id)
+                return _Response(204)
+            return self._method_not_allowed("GET, DELETE")
+
+        if len(parts) == 5 and parts[:3] == ["api", "v1", "schedules"]:
+            schedule_id = parts[3]
+            action = parts[4]
+            if action == "enable":
+                if method != "POST":
+                    return self._method_not_allowed("POST")
+                schedule = self.service.enable_schedule(schedule_id)
+                return self._json_response(200, schedule_to_dict(schedule))
+            if action == "disable":
+                if method != "POST":
+                    return self._method_not_allowed("POST")
+                schedule = self.service.disable_schedule(schedule_id)
+                return self._json_response(200, schedule_to_dict(schedule))
+            if action in {"next-run", "next"}:
+                if method != "GET":
+                    return self._method_not_allowed("GET")
+                return self._schedule_next_run(environ, schedule_id)
+
+        if parts in (
+            ["api", "v1", "webhooks"],
+            ["api", "v1", "webhooks", "endpoints"],
+        ):
+            if method == "GET":
+                return self._list_webhook_endpoints(environ)
+            if method == "POST":
+                return self._register_webhook_endpoint(environ)
+            return self._method_not_allowed("GET, POST")
+
+        if parts == ["api", "v1", "queue", "stats"]:
+            if method != "GET":
+                return self._method_not_allowed("GET")
+            return self._json_response(200, self.service.queue_stats())
 
         if parts == ["api", "v1", "workflows"]:
             if method == "GET":
@@ -195,6 +253,15 @@ class FlowForgeWSGIApp:
             if method != "POST":
                 return self._method_not_allowed("POST")
             return self._trigger_run(environ, workflow_id)
+
+        if (
+            len(parts) == 5
+            and parts[:3] == ["api", "v1", "workflows"]
+            and parts[4] == "trigger"
+        ):
+            if method != "POST":
+                return self._method_not_allowed("POST")
+            return self._enqueue_manual_trigger(environ, parts[3])
 
         if parts == ["api", "v1", "runs"]:
             if method != "GET":
@@ -313,6 +380,150 @@ class FlowForgeWSGIApp:
             page.to_dict(lambda run: run.to_dict()),
         )
 
+    def _create_schedule(self, environ: dict[str, Any]) -> _Response:
+        payload = self._read_json_object(environ)
+        schedule = self.service.create_schedule(payload)
+        return self._json_response(201, schedule_to_dict(schedule))
+
+    def _list_schedules(self, environ: dict[str, Any]) -> _Response:
+        query = self._query(environ)
+        limit = self._query_int(query, "limit", 50)
+        offset = self._query_int(query, "offset", 0)
+        page = self.service.list_schedules(limit=limit, offset=offset)
+        return self._json_response(200, page.to_dict(schedule_to_dict))
+
+    def _schedule_next_run(
+        self,
+        environ: dict[str, Any],
+        schedule_id: str,
+    ) -> _Response:
+        query = self._query(environ)
+        now = self._query_datetime(query, "now")
+        payload = self.service.next_schedule_run(schedule_id, now=now)
+        return self._json_response(200, payload)
+
+    def _register_webhook_endpoint(self, environ: dict[str, Any]) -> _Response:
+        payload = self._read_json_object(environ)
+        endpoint = self.service.register_webhook_endpoint(payload)
+        return self._json_response(201, webhook_endpoint_to_dict(endpoint))
+
+    def _list_webhook_endpoints(self, environ: dict[str, Any]) -> _Response:
+        query = self._query(environ)
+        limit = self._query_int(query, "limit", 50)
+        offset = self._query_int(query, "offset", 0)
+        page = self.service.list_webhook_endpoints(limit=limit, offset=offset)
+        return self._json_response(
+            200,
+            page.to_dict(webhook_endpoint_to_dict),
+        )
+
+    def _receive_webhook(
+        self,
+        environ: dict[str, Any],
+        endpoint_id: str,
+        method: str,
+    ) -> _Response:
+        raw_body = self._read_body(environ)
+        headers = self._request_headers(environ)
+        try:
+            result = self.service.receive_webhook(
+                endpoint_id,
+                method,
+                headers,
+                raw_body,
+            )
+        except ApplicationError as error:
+            if error.status_code == 405:
+                allowed = error.details.get("allowed_methods")
+                allow = (
+                    ", ".join(str(item) for item in allowed)
+                    if isinstance(allowed, list) and allowed
+                    else "POST"
+                )
+                return _error_response(
+                    405,
+                    error.code,
+                    error.message,
+                    details=dict(error.details),
+                    headers=(("Allow", allow),),
+                )
+            raise
+        return self._json_response(202, enqueue_result_to_dict(result))
+
+    def _enqueue_manual_trigger(
+        self,
+        environ: dict[str, Any],
+        workflow_id: str,
+    ) -> _Response:
+        payload = self._read_json_object(environ, allow_empty=True)
+        wrapper_fields = {
+            "inputs",
+            "actor",
+            "priority",
+            "request_id",
+            "idempotency_key",
+        }
+        if wrapper_fields.intersection(payload):
+            unknown = sorted(set(payload) - wrapper_fields)
+            if unknown:
+                raise ValidationError(
+                    "Trigger request contains unknown field(s)",
+                    details={"fields": unknown},
+                )
+            inputs = payload.get("inputs", {})
+            actor = payload.get("actor", "api")
+            priority = payload.get("priority", 0)
+            request_id = payload.get("request_id")
+            idempotency_key = payload.get("idempotency_key")
+        else:
+            inputs = payload
+            actor = "api"
+            priority = 0
+            request_id = None
+            idempotency_key = None
+        if inputs is None:
+            inputs = {}
+        if not isinstance(inputs, dict):
+            raise ValidationError(
+                "inputs must be a JSON object",
+                details={"field": "inputs", "value_type": type(inputs).__name__},
+            )
+        if not isinstance(actor, str):
+            raise ValidationError(
+                "actor must be a string",
+                details={"field": "actor", "value_type": type(actor).__name__},
+            )
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            raise ValidationError(
+                "priority must be an integer",
+                details={"field": "priority", "value": repr(priority)},
+            )
+        if request_id is not None and not isinstance(request_id, str):
+            raise ValidationError(
+                "request_id must be a string",
+                details={
+                    "field": "request_id",
+                    "value_type": type(request_id).__name__,
+                },
+            )
+        if idempotency_key is not None and not isinstance(idempotency_key, str):
+            raise ValidationError(
+                "idempotency_key must be a string",
+                details={
+                    "field": "idempotency_key",
+                    "value_type": type(idempotency_key).__name__,
+                },
+            )
+        result = self.service.enqueue_workflow_run(
+            workflow_id,
+            inputs,
+            actor=actor,
+            priority=priority,
+            request_id=request_id,
+            idempotency_key=idempotency_key,
+        )
+        return self._json_response(202, enqueue_result_to_dict(result))
+
     def _read_json_object(
         self,
         environ: dict[str, Any],
@@ -419,6 +630,22 @@ class FlowForgeWSGIApp:
             str(environ.get("QUERY_STRING", "")),
             keep_blank_values=True,
         )
+
+    @staticmethod
+    def _request_headers(environ: dict[str, Any]) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        for key, value in environ.items():
+            if not isinstance(key, str) or not key.startswith("HTTP_"):
+                continue
+            name = key[5:].replace("_", "-").lower()
+            headers[name] = str(value)
+        content_type = environ.get("CONTENT_TYPE")
+        if isinstance(content_type, str) and content_type:
+            headers["content-type"] = content_type
+        content_length = environ.get("CONTENT_LENGTH")
+        if isinstance(content_length, str) and content_length:
+            headers["content-length"] = content_length
+        return headers
 
     @staticmethod
     def _query_value(query: dict[str, list[str]], name: str) -> str | None:

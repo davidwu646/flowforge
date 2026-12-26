@@ -1,6 +1,6 @@
 """Public API for the FlowForge workflow automation platform."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .domain import (
     CycleError,
@@ -128,6 +128,14 @@ from .app import (
     WorkflowService,
     create_wsgi_app,
 )
+from .scheduling import (
+    MAX_SEARCH_YEARS,
+    CronExpression,
+    CronParseError,
+    MisfirePolicy,
+    Schedule,
+    SchedulingError,
+)
 
 __all__ = [
     "__version__",
@@ -247,4 +255,10 @@ __all__ = [
     "Page",
     "WorkflowService",
     "create_wsgi_app",
+    "MAX_SEARCH_YEARS",
+    "CronExpression",
+    "CronParseError",
+    "MisfirePolicy",
+    "Schedule",
+    "SchedulingError",
 ]

@@ -2,7 +2,7 @@
 
 FlowForge 是一个开源、可自部署的工作流自动化平台，面向开发者与小团队。它把定时任务、Webhook、数据同步、通知、审批和报表等重复工作编排为可视化与代码双模式的 DAG 工作流。
 
-当前仓库包含 **v0.1 核心引擎**、**v0.3 内置节点库基础部分**与 **v0.4 持久化/应用服务/HTTP API 基础闭环**：不可变领域模型、JSON 序列化、结构校验、DAG 环检测、确定性拓扑排序、同步执行引擎、按节点 `config.kind` 分发的内置节点、零第三方依赖的内存/SQLite 仓储、事务 Outbox、密钥保险库、`WorkflowService` 应用服务、标准库 WSGI REST JSON API 与 CLI。节点 HTTP 客户端使用标准库 `urllib`，WSGI 服务使用标准库 `wsgiref`，SQLite 适配器使用标准库 `sqlite3`；核心、应用服务与 HTTP 适配均不依赖 FastAPI、SQLAlchemy 或 Redis。
+当前仓库包含 **v0.1 核心引擎**、**v0.2 调度与触发**、**v0.3 内置节点库基础部分**与 **v0.4 持久化/应用服务/HTTP API 基础闭环**：不可变领域模型、JSON 序列化、结构校验、DAG 环检测、确定性拓扑排序、同步执行引擎、五字段 cron 调度与 misfire 策略、HMAC-SHA256 Webhook 验签、优先级运行队列与并发/背压控制、按节点 `config.kind` 分发的内置节点、零第三方依赖的内存/SQLite 仓储、事务 Outbox、密钥保险库、`WorkflowService` 应用服务、标准库 WSGI REST JSON API 与 CLI。节点 HTTP 客户端使用标准库 `urllib`，WSGI 服务使用标准库 `wsgiref`，SQLite 适配器使用标准库 `sqlite3`，时区解析使用标准库 `zoneinfo`；核心、应用服务与 HTTP 适配均不依赖 FastAPI、SQLAlchemy 或 Redis。
 
 ## 架构
 
@@ -47,11 +47,22 @@ src/flowforge/
 │   ├── models.py            # OutboxEvent 与 JSON 冻结/时间工具
 │   ├── vault.py             # 环境变量/内存 SecretVault 与 secret:// 解析
 │   └── errors.py            # 版本冲突、重复记录、密钥错误（不含密钥值）
+├── scheduling/
+│   ├── __init__.py          # 调度公共 API 导出
+│   ├── cron.py              # 五字段 cron 解析、匹配与下次触发时间
+│   ├── models.py            # Schedule 与 MisfirePolicy
+│   ├── scheduler.py         # Scheduler、内存 ScheduleStore、ConcurrencyGuard
+│   └── errors.py            # Cron/时区/重复/缺失调度错误
+├── triggers/
+│   ├── __init__.py          # 触发公共 API 导出
+│   ├── dispatch.py          # RunRequest、RunQueue、Dispatcher 与幂等/重试
+│   ├── webhook.py           # WebhookEndpoint、WebhookReceiver 与 HMAC 验签
+│   └── errors.py            # Webhook 验签/重放/禁用/负载错误
 ├── app/
 │   ├── __init__.py          # 应用层公共 API 导出
 │   ├── errors.py            # NotFound/Conflict/Validation 应用错误与 HTTP 状态码
-│   ├── service.py           # WorkflowService、Page 与运行/Outbox 编排
-│   └── wsgi.py              # 标准库 WSGI REST JSON API、鉴权与请求限制
+│   ├── service.py           # WorkflowService、Page 与运行/调度/触发/Outbox 编排
+│   └── wsgi.py              # 标准库 WSGI REST JSON API、鉴权、Webhook 与请求限制
 └── cli.py                   # python -m flowforge.cli：validate/run/nodes/serve
 ```
 
@@ -65,8 +76,8 @@ src/flowforge/
 - **兼容的 kind 分发**：`HandlerRegistry.register(NodeType, handler)` 保持原有行为；`register_kind(NodeType, kind, handler)` 可按 `config.kind` 注册多个节点。Runner 通过 `get_for_node()` 预检并在执行时分发，旧代码无需修改。
 - **安全默认**：路径与模板解析均不使用 `eval`；`http_request` 默认拒绝私网/本地地址和 URL 内嵌凭据，错误中的查询参数与敏感头会被脱敏。
 - **六边形持久化**：`WorkflowRepository`、`RunRepository`、`OutboxStore` 与 `SecretVault` 均为 `typing.Protocol` 端口；内存实现使用锁与深拷贝隔离，SQLite 实现使用参数化查询、`schema_migrations` 版本表、事务和乐观并发 `expected_version` 校验。
-- **应用边界**：`WorkflowService` 通过依赖注入组合仓储、Runner 与 `HandlerRegistry`，负责工作流校验、CRUD、同步运行以及 `WorkflowRun` 与 Outbox 事件的原子保存。
-- **零依赖 HTTP**：`create_wsgi_app()` 提供标准库 WSGI JSON API；鉴权使用 `hmac.compare_digest`，健康检查公开，错误统一为结构化 JSON。
+- **应用边界**：`WorkflowService` 通过依赖注入组合仓储、Runner、`HandlerRegistry`、`Scheduler`、`RunQueue` 与 `WebhookReceiver`，负责工作流校验、CRUD、同步运行、调度与触发入队以及 `WorkflowRun` 与 Outbox 事件的原子保存。
+- **零依赖 HTTP**：`create_wsgi_app()` 提供标准库 WSGI JSON API；鉴权使用 `hmac.compare_digest`，健康检查与 Webhook 接收公开（Webhook 使用 HMAC 验签），错误统一为结构化 JSON。
 
 标识符约束：工作流、节点和边端点 ID 必须匹配 `^[A-Za-z][A-Za-z0-9_-]{0,63}$`。节点配置必须是 JSON 兼容值（有限浮点数、字符串、布尔值、`null`、对象与数组）。
 
@@ -419,8 +430,20 @@ with SQLiteStore("flowforge.sqlite3") as store:
 | `POST /api/v1/workflows/{id}/runs` | 同步触发运行，保存 `WorkflowRun` 与 Outbox 事件，返回 201 |
 | `GET /api/v1/runs` | 运行记录分页列表，支持 `workflow_id`、`status`、`started_after`、`started_before`、`finished_after`、`finished_before`、`limit`、`offset` |
 | `GET /api/v1/runs/{id}` | 获取运行记录 |
+| `POST /api/v1/schedules` | 创建并校验 cron 调度，成功返回 201；cron/时区非法返回 400 |
+| `GET /api/v1/schedules` | 调度分页列表，支持 `limit`、`offset` |
+| `GET /api/v1/schedules/{id}` | 获取调度 |
+| `POST /api/v1/schedules/{id}/enable` | 启用调度 |
+| `POST /api/v1/schedules/{id}/disable` | 禁用调度 |
+| `DELETE /api/v1/schedules/{id}` | 删除调度，成功返回 204 |
+| `GET /api/v1/schedules/{id}/next-run` | 查询下次触发时间（UTC ISO-8601，禁用时为 `null`）；可选 `now` |
+| `POST /api/v1/webhooks` | 注册 Webhook endpoint，返回 201；响应与错误绝不回显 `secret` |
+| `GET /api/v1/webhooks` | Webhook endpoint 分页列表（不含 `secret`） |
+| `POST /webhooks/{endpoint_id}` | 接收 Webhook（HMAC 验签，不受 API Key 保护），入队成功返回 202 |
+| `POST /api/v1/workflows/{id}/trigger` | 手动触发工作流入队，返回 202 与 `request_id` |
+| `GET /api/v1/queue/stats` | 查询运行队列统计（`queued`/`running`/`dead`） |
 
-除 `/health` 外，配置 `api_key` 后所有请求需携带 `X-API-Key: <key>` 或 `Authorization: Bearer <key>`。服务端使用 `hmac.compare_digest` 比较，未授权响应固定为 401，不回显请求或配置中的密钥。请求体超过 `max_body_bytes` 返回 413；非法 JSON 返回 400；请求体不是对象返回 422。错误响应格式统一：
+除 `/health` 与 `/webhooks/{endpoint_id}` 外，配置 `api_key` 后所有请求需携带 `X-API-Key: <key>` 或 `Authorization: Bearer <key>`。服务端使用 `hmac.compare_digest` 比较，未授权响应固定为 401，不回显请求或配置中的密钥。Webhook 接收路由使用 endpoint 自身的 HMAC 密钥验签。请求体超过 `max_body_bytes` 返回 413；非法 JSON 返回 400；请求体不是对象返回 422。错误响应格式统一：
 
 ```json
 {
@@ -450,6 +473,109 @@ from starlette.middleware.wsgi import WSGIMiddleware
 app = FastAPI()
 app.mount("/", WSGIMiddleware(create_wsgi_app(service)))
 ```
+
+## 调度与触发（v0.2）
+
+`flowforge.scheduling` 提供标准五字段 cron 解析、时区求值、misfire 策略与每调度并发控制；`flowforge.triggers` 提供 Webhook 验签、手动触发规范化、优先级运行队列与幂等去重。应用层通过 `WorkflowService` 将调度/触发统一入队到 `RunQueue`，WSGI 路由只做参数解析与 HTTP 映射，全部使用标准库实现。
+
+### 定时调度
+
+`POST /api/v1/schedules` 创建调度，字段包括 `schedule_id`（可选，缺省自动生成）、`workflow_id`、`cron`、`timezone`（默认 `UTC`）、`enabled`（默认 `true`）、`misfire_policy`（`skip`/`fire_once`/`fire_all`，默认 `skip`）与 `max_concurrent`（默认 `1`）。cron 在 `timezone` 指定的 IANA 时区本地壁钟上求值，下次触发时间统一转换为 UTC：
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/schedules \
+  -H "X-API-Key: $FLOWFORGE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "schedule_id": "orders-weekday-morning",
+    "workflow_id": "orders",
+    "cron": "0 9 * * MON-FRI",
+    "timezone": "Asia/Shanghai",
+    "misfire_policy": "fire_once",
+    "max_concurrent": 2
+  }'
+
+curl "http://127.0.0.1:8000/api/v1/schedules/orders-weekday-morning/next-run?now=2026-01-01T00:00:00Z" \
+  -H "X-API-Key: $FLOWFORGE_API_KEY"
+```
+
+常用 cron 示例（`minute hour day-of-month month day-of-week`）：
+
+| 表达式 | 含义 |
+|---|---|
+| `*/5 * * * *` | 每 5 分钟 |
+| `0 9 * * MON-FRI` | 工作日 09:00 |
+| `30 2 1 * *` | 每月 1 日 02:30 |
+| `0 0 1 JAN *` | 每年 1 月 1 日 00:00 |
+
+创建时校验 cron 与时区；非法表达式返回 HTTP 400 `CRON_PARSE_ERROR`（`details.reason` 说明原因，如字段越界或字段数量错误），非法时区返回 HTTP 400 `INVALID_TIMEZONE`（`details.timezone`）。重复 `schedule_id` 返回 409，启用/禁用/删除/查询不存在的调度返回 404。`GET /api/v1/schedules/{id}/next-run` 对禁用调度返回 `next_run: null`。
+
+Misfire 策略作用于半开窗口 `(last_tick, now]`：
+
+- `skip`（默认）：窗口内错过多次触发时全部跳过，仅在恰好一次触发时补发。
+- `fire_once`：窗口内错过多次时只补发最近一次。
+- `fire_all`：按时间顺序补发窗口内所有错过触发，最多 `max_misfires` 次（默认 100）。
+
+调度器为每次触发生成确定性幂等键 `schedule:{schedule_id}:{scheduled_for}`；`WorkflowService.enqueue_due_schedules(now=..., last_tick=...)` 通过 `Scheduler.due_schedules()` 计算到期事件，经 `from_trigger_event()` 转为 `RunRequest` 入队，因此同一调度时间重复处理也会被队列幂等去重。
+
+### Webhook 触发
+
+先注册 endpoint，再让外部系统向 `POST /webhooks/{endpoint_id}` 投递事件。注册接口支持 `endpoint_id`、`workflow_id`、`secret`、`enabled`、`allowed_methods`（默认 `["POST"]`）、`max_payload_bytes`（默认 1 MiB）与 `require_signature`（默认 `true`）：
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/webhooks \
+  -H "X-API-Key: $FLOWFORGE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"endpoint_id": "orders-hook", "workflow_id": "orders", "secret": "replace-me"}'
+```
+
+`secret` 只用于验签，仅保存在内存中，`repr`、注册/列表响应与错误信息均不回显 `secret`。Webhook 接收路由不受 API Key 保护，而是由 endpoint 的 HMAC 密钥鉴权。
+
+签名算法（HMAC-SHA256）：
+
+- 签名头：`X-Webhook-Signature: sha256=<hex>`（大小写不敏感，同时兼容 `Webhook-Signature`、`X-FlowForge-Signature`、`X-Hub-Signature-256` 等别名）。
+- 时间戳头：`X-Webhook-Timestamp`（可选，Unix 秒或带时区的 ISO-8601；若提供则参与签名并校验重放窗口，默认容差 300 秒）。
+- 若提供时间戳：`signed_content = timestamp + "." + raw_body`；否则 `signed_content = raw_body`。
+- `hex = HMAC-SHA256(key=secret.encode("utf-8"), msg=signed_content).hexdigest()`，服务端使用常量时间比较。
+
+```python
+import hashlib
+import hmac
+import time
+
+body = b'{"order_id":"ord-1001"}'
+secret = "replace-me"
+timestamp = str(int(time.time()))
+digest = hmac.new(
+    secret.encode("utf-8"),
+    timestamp.encode("utf-8") + b"." + body,
+    hashlib.sha256,
+).hexdigest()
+headers = {
+    "Content-Type": "application/json",
+    "X-Webhook-Signature": f"sha256={digest}",
+    "X-Webhook-Timestamp": timestamp,
+    "Idempotency-Key": "order-1001",
+}
+```
+
+接收结果与错误约定：
+
+- 验签通过并成功入队返回 202 与 `request_id`、`workflow_id`、`trigger_type`、`duplicate`、`status`。
+- 幂等键优先取 `Idempotency-Key` 请求头；缺省时使用 `webhook:{endpoint_id}:{sha256(endpoint_id + "\x00" + raw_body)}`。重复幂等键（默认 5 分钟窗口）返回已有 `request_id` 并标记 `duplicate: true`，不会重复入队。
+- 签名缺失/不匹配返回 401 `INVALID_SIGNATURE`，时间戳超出重放窗口返回 401 `REPLAY_ERROR`。
+- endpoint 不存在返回 404 `NOT_FOUND`；已禁用返回 404 `ENDPOINT_DISABLED`。
+- JSON 负载非法返回 400 `INVALID_PAYLOAD`；超过 endpoint/请求体上限返回 413；队列已满返回 503 `QUEUE_FULL`。
+
+### 手动触发、并发与背压
+
+`POST /api/v1/workflows/{id}/trigger` 将手动触发入队并返回 202（`request_id`、`duplicate`）。请求体可传包装对象 `{"inputs": {...}, "actor": "alice", "priority": 1, "request_id": "...", "idempotency_key": "..."}`，也可直接传输入对象；未提供 `idempotency_key` 时按 `manual:{actor}:{workflow_id}:{request_id}` 生成。`GET /api/v1/queue/stats` 返回 `{"queued": n, "running": n, "dead": n}`。
+
+- **优先级与 FIFO**：`RunQueue` 为线程安全优先队列，`priority` 越大越先出队，同优先级保持 FIFO。
+- **背压**：队列容量默认 1000（只统计等待中的请求，不含运行中请求）。满队列时 `enqueue()` 抛出 `QueueFullError`，HTTP 层返回 503 `QUEUE_FULL`；幂等检查先于容量检查，因此重复请求在队列已满时仍返回已有 `request_id`。
+- **重试与死信**：`max_attempts` 默认 3；`Dispatcher` 消费失败时 `nack()` 重新入队，达到上限后进入死信列表（计入 `dead`）。
+- **每调度并发**：`Schedule.max_concurrent` 由 `Scheduler.concurrency`（`ConcurrencyGuard`）以非阻塞方式控制；worker 可调用 `acquire()`，返回 `False` 表示已达到并发上限并跳过本次执行，或使用 `with scheduler.acquire_slot(schedule) as acquired:` 自动释放。不同调度之间互不影响。
+- **幂等窗口**：默认 5 分钟，基于注入时钟计算；过期后的相同幂等键可再次入队。
 
 ## CLI
 
@@ -494,15 +620,17 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 持久化测试还覆盖内存/SQLite CRUD、分页与时间/状态筛选、乐观并发冲突、SQLite
 迁移与事务回滚、Outbox 生命周期/退避、原子 `save_run_with_events` 与密钥不泄漏
 （SSRF、注入式 transport 与 opener、非 2xx、超时、密钥脱敏等）；应用测试覆盖服务 CRUD、
-校验与冲突、运行+Outbox 原子保存、WSGI 鉴权/错误格式/分页/请求体上限，以及 CLI
-`validate`/`run`/`nodes` 退出码（测试直接调用 WSGI，不联网）。
+校验与冲突、运行+Outbox 原子保存、WSGI 鉴权/错误格式/分页/请求体上限；调度与触发测试
+覆盖 cron 解析与时区求值、misfire 策略、并发槽、Webhook HMAC 验签/重放/禁用/幂等、
+手动触发入队、队列优先级/容量背压与死信，以及 CLI `validate`/`run`/`nodes` 退出码
+（测试直接调用 WSGI，不联网）。
 
 ## 路线图
 
 详见 `PLAN.md`。当前状态：
 
 - **v0.1 核心引擎**：已完成（领域模型、DAG 校验、同步 Runner、重试、跳过传播、事件与运行记录）。
-- **v0.2 调度与触发**：进行中（手动触发已实现；cron、Webhook 与并发控制待实现）。
+- **v0.2 调度与触发**：已完成（五字段 cron 与时区/misfire、Webhook HMAC 验签与幂等、手动触发、优先级队列/背压、每调度并发控制及 REST API）。
 - **v0.3 节点库**：进行中（manual/set_fields/json/csv/if/for_each/wait/http_request 已实现；邮件、子流程等待补）。
 - **v0.4 持久化与 API**：基础闭环已完成（内存/SQLite 仓储、Outbox、SecretVault、`WorkflowService`、WSGI REST API、API Key、CLI、Docker/CI）；PostgreSQL、Redis 与 SQLAlchemy 适配仍为占位。
 - **v0.5 前端**：未开始（流程编辑器、运行监控、日志查看）。
