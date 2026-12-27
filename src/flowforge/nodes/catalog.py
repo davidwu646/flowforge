@@ -113,6 +113,126 @@ _NODE_SPECS: tuple[NodeSpec, ...] = (
     ),
     _spec(
         NodeType.ACTION,
+        "filter_rows",
+        "Filter up to 100000 rows using whitelisted comparisons and all/any matching.",
+        _object_schema(
+            {
+                "source": {
+                    "type": "array",
+                    "description": "row list, template, or safe reference",
+                },
+                "conditions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "field": {"type": "string"},
+                            "operator": {
+                                "enum": [
+                                    "eq",
+                                    "ne",
+                                    "gt",
+                                    "gte",
+                                    "lt",
+                                    "lte",
+                                    "contains",
+                                    "not_contains",
+                                    "starts_with",
+                                    "ends_with",
+                                    "in",
+                                    "not_in",
+                                    "exists",
+                                    "is_null",
+                                    "truthy",
+                                    "falsy",
+                                    "matches",
+                                ]
+                            },
+                            "value": {"description": "expected comparison value"},
+                        },
+                        "required": ["field", "operator"],
+                    },
+                },
+                "match": {"enum": ["all", "any"], "default": "all"},
+            },
+            required=("source", "conditions"),
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
+        "sort_rows",
+        "Stable multi-key sort with descending keys and explicit null placement.",
+        _object_schema(
+            {
+                "source": {
+                    "type": "array",
+                    "description": "row list, template, or safe reference",
+                },
+                "keys": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "field": {"type": "string"},
+                            "descending": {"type": "boolean", "default": False},
+                        },
+                        "required": ["field"],
+                    },
+                },
+                "nulls": {"enum": ["first", "last"], "default": "last"},
+            },
+            required=("source", "keys"),
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
+        "group_aggregate",
+        "Group rows in first-seen order and compute count/sum/avg/min/max aggregates.",
+        _object_schema(
+            {
+                "source": {
+                    "type": "array",
+                    "description": "row list, template, or safe reference",
+                },
+                "group_by": {
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}},
+                    ]
+                },
+                "aggregates": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                            "op": {"enum": ["count", "sum", "avg", "min", "max"]},
+                            "field": {"type": "string"},
+                        },
+                        "required": ["op"],
+                    },
+                },
+            },
+            required=("source", "group_by", "aggregates"),
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
+        "dedupe_rows",
+        "Deduplicate rows by fields or whole-row canonical JSON, keeping first or last.",
+        _object_schema(
+            {
+                "source": {
+                    "type": "array",
+                    "description": "row list, template, or safe reference",
+                },
+                "keys": {"type": "array", "items": {"type": "string"}},
+                "keep": {"enum": ["first", "last"], "default": "first"},
+            },
+            required=("source",),
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
         "csv_parse",
         "Parse CSV text with headers, optional type inference, and row error handling.",
         _object_schema(
@@ -224,6 +344,151 @@ _NODE_SPECS: tuple[NodeSpec, ...] = (
                 "max_response_bytes": {"type": "integer", "default": 1000000},
             },
             required=("url",),
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
+        "file_read",
+        "Read a file inside the host-configured file_root with bounded size.",
+        _object_schema(
+            {
+                "path": {
+                    "type": "string",
+                    "description": "relative path inside file_root or template",
+                },
+                "encoding": {
+                    "enum": ["utf-8", "base64"],
+                    "default": "utf-8",
+                },
+                "max_bytes": {
+                    "type": "integer",
+                    "default": 1048576,
+                    "minimum": 1,
+                    "maximum": 10485760,
+                },
+            },
+            required=("path",),
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
+        "file_write",
+        "Atomically write a file inside the host-configured file_root.",
+        _object_schema(
+            {
+                "path": {
+                    "type": "string",
+                    "description": "relative path inside file_root or template",
+                },
+                "content": {"type": "string", "description": "text or template"},
+                "encoding": {
+                    "enum": ["utf-8", "base64"],
+                    "default": "utf-8",
+                },
+                "overwrite": {"type": "boolean", "default": False},
+                "create_parents": {"type": "boolean", "default": False},
+            },
+            required=("path", "content"),
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
+        "file_list",
+        "List bounded entries under file_root without following symlinks.",
+        _object_schema(
+            {
+                "path": {
+                    "type": "string",
+                    "default": ".",
+                    "description": "relative directory inside file_root",
+                },
+                "pattern": {"type": "string", "default": "*"},
+                "recursive": {"type": "boolean", "default": False},
+                "max_entries": {
+                    "type": "integer",
+                    "default": 1000,
+                    "minimum": 1,
+                    "maximum": 10000,
+                },
+            }
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
+        "send_email",
+        "Send a text and/or HTML email through a host-injected email transport.",
+        _object_schema(
+            {
+                "from": {"type": "string", "format": "email"},
+                "to": {
+                    "oneOf": [
+                        {"type": "string", "format": "email"},
+                        {"type": "array", "items": {"type": "string", "format": "email"}},
+                    ]
+                },
+                "cc": {
+                    "oneOf": [
+                        {"type": "string", "format": "email"},
+                        {"type": "array", "items": {"type": "string", "format": "email"}},
+                    ]
+                },
+                "subject": {
+                    "type": "string",
+                    "maxLength": 998,
+                    "description": "single-line subject or template",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "plain-text body or template (up to 1 MiB with html)",
+                },
+                "html": {
+                    "type": "string",
+                    "description": "HTML body or template (up to 1 MiB with text)",
+                },
+                "reply_to": {"type": "string", "format": "email"},
+            },
+            required=("from", "to", "subject"),
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
+        "sub_workflow",
+        "Execute another registered workflow synchronously with cycle and depth guards.",
+        _object_schema(
+            {
+                "workflow_id": {
+                    "type": "string",
+                    "description": "target workflow ID or safe template",
+                },
+                "input": {
+                    "type": "object",
+                    "description": "target field -> constant/path/template mapping",
+                },
+                "output_field": {
+                    "type": "string",
+                    "description": "optional field wrapping the child final output",
+                },
+            },
+            required=("workflow_id",),
+        ),
+    ),
+    _spec(
+        NodeType.CONDITION,
+        "switch",
+        "Route to the first matching case branch; downstream if nodes gate each path.",
+        _object_schema(
+            {
+                "cases": {
+                    "type": "array",
+                    "description": "ordered [{name, conditions, match?}] cases (max 50)",
+                    "items": {"type": "object"},
+                },
+                "match": {"enum": ["all", "any"], "default": "all"},
+                "default": {"type": "string", "description": "fallback branch name"},
+                "source": {"description": "optional input source or template"},
+                "skip_on_no_match": {"type": "boolean", "default": False},
+            },
+            required=("cases",),
         ),
     ),
 )

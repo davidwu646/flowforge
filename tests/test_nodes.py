@@ -100,7 +100,16 @@ class BuiltinRegistryAndCatalogTests(unittest.TestCase):
                 "json_transform",
                 "csv_parse",
                 "csv_format",
+                "filter_rows",
+                "sort_rows",
+                "group_aggregate",
+                "dedupe_rows",
                 "http_request",
+                "file_read",
+                "file_write",
+                "file_list",
+                "send_email",
+                "sub_workflow",
             },
         )
 

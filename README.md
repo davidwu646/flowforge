@@ -2,7 +2,7 @@
 
 FlowForge 是一个开源、可自部署的工作流自动化平台，面向开发者与小团队。它把定时任务、Webhook、数据同步、通知、审批和报表等重复工作编排为可视化与代码双模式的 DAG 工作流。
 
-当前仓库包含 **v0.1 核心引擎**、**v0.2 调度与触发**、**v0.3 内置节点库基础部分**与 **v0.4 持久化/应用服务/HTTP API 基础闭环**：不可变领域模型、JSON 序列化、结构校验、DAG 环检测、确定性拓扑排序、同步执行引擎、五字段 cron 调度与 misfire 策略、HMAC-SHA256 Webhook 验签、优先级运行队列与并发/背压控制、按节点 `config.kind` 分发的内置节点、零第三方依赖的内存/SQLite 仓储、事务 Outbox、密钥保险库、`WorkflowService` 应用服务、标准库 WSGI REST JSON API 与 CLI。节点 HTTP 客户端使用标准库 `urllib`，WSGI 服务使用标准库 `wsgiref`，SQLite 适配器使用标准库 `sqlite3`，时区解析使用标准库 `zoneinfo`；核心、应用服务与 HTTP 适配均不依赖 FastAPI、SQLAlchemy 或 Redis。
+当前仓库包含 **v0.1 核心引擎**、**v0.2 调度与触发**、**v0.3 内置节点库**与 **v0.4 持久化/应用服务/HTTP API 基础闭环**：不可变领域模型、JSON 序列化、结构校验、DAG 环检测、确定性拓扑排序、同步执行引擎、五字段 cron 调度与 misfire 策略、HMAC-SHA256 Webhook 验签、优先级运行队列与并发/背压控制、按节点 `config.kind` 分发的内置节点、零第三方依赖的内存/SQLite 仓储、事务 Outbox、密钥保险库、`WorkflowService` 应用服务、标准库 WSGI REST JSON API 与 CLI。节点 HTTP 客户端使用标准库 `urllib`，WSGI 服务使用标准库 `wsgiref`，SQLite 适配器使用标准库 `sqlite3`，时区解析使用标准库 `zoneinfo`；核心、应用服务与 HTTP 适配均不依赖 FastAPI、SQLAlchemy 或 Redis。
 
 ## 架构
 
@@ -32,11 +32,16 @@ src/flowforge/
 │   ├── catalog.py           # 节点目录元数据（kind、说明、配置 schema）
 │   ├── primitives.py        # trigger/manual、action/set_fields|transform
 │   ├── json_nodes.py        # action/json_transform
+│   ├── collections.py       # action/filter_rows|sort_rows|group_aggregate|dedupe_rows
 │   ├── csv_nodes.py         # action/csv_parse、action/csv_format
 │   ├── condition.py         # condition/if 与白名单比较运算符
+│   ├── switch.py            # condition/switch 多路分支（首个命中 + default）
 │   ├── loop.py              # loop/for_each
 │   ├── delay.py             # delay/wait（可注入 sleep）
 │   ├── http_request.py      # action/http_request（urllib、SSRF、可注入 transport）
+│   ├── file_nodes.py        # action/file_read、file_write、file_list（file_root 沙箱）
+│   ├── email_nodes.py       # action/send_email（smtplib、EmailTransport 可注入）
+│   ├── subworkflow.py       # action/sub_workflow（SubWorkflowResolver、环与深度保护）
 │   ├── paths.py             # 安全路径与引用解析
 │   └── errors.py            # 节点与 HTTP 结构化错误
 ├── persistence/
@@ -74,7 +79,7 @@ src/flowforge/
 - **结构化错误**：校验、环检测、节点查询和反序列化错误均携带 `code`、`message`、`details` 及专用属性。
 - **确定性图算法**：Kahn 拓扑排序使用最小堆稳定选择就绪节点；检测到环时通过 DFS 返回闭合环路径，例如 `a -> b -> c -> a`。
 - **兼容的 kind 分发**：`HandlerRegistry.register(NodeType, handler)` 保持原有行为；`register_kind(NodeType, kind, handler)` 可按 `config.kind` 注册多个节点。Runner 通过 `get_for_node()` 预检并在执行时分发，旧代码无需修改。
-- **安全默认**：路径与模板解析均不使用 `eval`；`http_request` 默认拒绝私网/本地地址和 URL 内嵌凭据，错误中的查询参数与敏感头会被脱敏。
+- **安全默认**：路径与模板解析均不使用 `eval`；`http_request` 默认拒绝私网/本地地址和 URL 内嵌凭据，错误中的查询参数与敏感头会被脱敏；文件节点仅允许访问宿主注入的 `file_root` 内路径。
 - **六边形持久化**：`WorkflowRepository`、`RunRepository`、`OutboxStore` 与 `SecretVault` 均为 `typing.Protocol` 端口；内存实现使用锁与深拷贝隔离，SQLite 实现使用参数化查询、`schema_migrations` 版本表、事务和乐观并发 `expected_version` 校验。
 - **应用边界**：`WorkflowService` 通过依赖注入组合仓储、Runner、`HandlerRegistry`、`Scheduler`、`RunQueue` 与 `WebhookReceiver`，负责工作流校验、CRUD、同步运行、调度与触发入队以及 `WorkflowRun` 与 Outbox 事件的原子保存。
 - **零依赖 HTTP**：`create_wsgi_app()` 提供标准库 WSGI JSON API；鉴权使用 `hmac.compare_digest`，健康检查与 Webhook 接收公开（Webhook 使用 HMAC 验签），错误统一为结构化 JSON。
@@ -204,7 +209,7 @@ print(json.dumps(run.to_dict(), ensure_ascii=False)[:120])
 
 `NodeType` 仍是触发、动作、条件、循环、延迟、子流程的高层分类；内置节点在
 `config.kind` 中指定具体实现。使用 `register_builtin_nodes(registry)` 可一次注册
-全部内置节点。测试可注入 `sleep_fn`、`transport` 或 `opener`，不会发起真实网络请求。
+全部内置节点。测试可注入 `sleep_fn`、`transport`、`email_transport` 或 `opener`，不会发起真实网络请求。
 
 | NodeType | kind | 说明 | 关键配置 |
 |---|---|---|---|
@@ -212,12 +217,73 @@ print(json.dumps(run.to_dict(), ensure_ascii=False)[:120])
 | `action` | `set_fields` | 字段映射、常量与安全模板引用 | `fields`、`mode`（`replace`/`merge`）、`source`、`unresolved` |
 | `action` | `transform` | `set_fields` 的等价别名 | `fields` 或 `mapping` |
 | `action` | `json_transform` | 安全 JSON 路径提取、过滤、重命名与投影 | `source`、`extract`、`filter`、`rename`、`output` |
+| `action` | `filter_rows` | 按白名单比较过滤行（`all`/`any`），最多 100000 行 | `source`、`conditions`、`match` |
+| `action` | `sort_rows` | 多键稳定排序，支持降序与 `nulls` 首尾放置，深拷贝输入 | `source`、`keys`、`nulls` |
+| `action` | `group_aggregate` | 按首次出现顺序分组并计算 `count`/`sum`/`avg`/`min`/`max` | `source`、`group_by`、`aggregates` |
+| `action` | `dedupe_rows` | 按字段或整行 JSON 规范化去重，支持保留首/末条 | `source`、`keys`、`keep` |
 | `action` | `csv_parse` | 解析 CSV，支持表头、类型推断与错误行策略 | `text`、`delimiter`、`has_header`、`headers`、`infer_types`、`on_error` |
 | `action` | `csv_format` | 将对象或数组行格式化为 CSV | `rows`、`delimiter`、`headers`、`include_header` |
 | `condition` | `if` | 白名单比较；默认假分支返回 `NodeResult.skip("condition_false")` | `source`/`field`、`operator`、`value`、`checks`、`combine`、`skip_on_false` |
 | `loop` | `for_each` | 对列表逐项执行简单字段提取/映射并汇总 | `items`、`fields`/`mapping`/`extract`、`max_items`（默认 1000，最大 10000） |
 | `delay` | `wait` | 等待指定秒数，校验非负且不超过上限（默认 300 秒） | `seconds` |
 | `action` | `http_request` | 标准库 `urllib` HTTP(S) 请求、状态码与 JSON/文本解析 | `method`、`url`、`headers`、`body`/`json_body`、`timeout`、`response`、`raise_for_status`、`allow_private` |
+| `action` | `file_read` | 读取 `file_root` 内文件，支持 UTF-8/base64，超限报错不截断 | `path`、`encoding`、`max_bytes`（默认 1MiB，最大 10MiB） |
+| `action` | `file_write` | 原子写入 `file_root` 内文件（同目录临时文件 + `os.replace`） | `path`、`content`、`encoding`、`overwrite`、`create_parents`（上限 10MiB） |
+| `action` | `file_list` | 列出 `file_root` 内条目，支持 `fnmatch`、递归与截断标记 | `path`、`pattern`、`recursive`、`max_entries`（默认 1000，最大 10000） |
+| `action` | `send_email` | 标准库 `smtplib` 发送文本/HTML 邮件，经可注入 `EmailTransport` 发出 | `from`、`to`（字符串或列表）、`cc`、`subject`、`text`/`html`、`reply_to` |
+| `action` | `sub_workflow` | 同步执行已注册子工作流，复用同一 `HandlerRegistry`，带环与深度保护 | `workflow_id`（必填，支持模板）、`input`、`output_field` |
+| `condition` | `switch` | 按顺序求值多路分支，输出首个命中的 `branch` 与深拷贝 `data` | `cases`（`{name, conditions, match?}`，最多 50）、`match`、`default`、`source`、`skip_on_no_match` |
+
+多路分支 `switch` 复用 `condition/if` 的白名单运算符与 `source` 语义：按 `cases`
+顺序求值（每 case 的 `conditions` 以 `match=all/any` 组合，可逐 case 覆盖），首个
+命中输出 `branch`/`matched=true`/`case_index` 与深拷贝的 `data`；无命中时走
+`default` 分支名（`matched=false`），未设 `default` 则 `branch=null`，或以
+`skip_on_no_match=true` 跳过下游。Runner 的跳过传播是二值的，因此各分支路径用
+下游 `condition/if` 检查 `branch` 字段来门控（例如 `field=branch, operator=eq,
+value=vip`），不改变现有跳过语义。
+
+集合节点（`filter_rows`、`sort_rows`、`group_aggregate`、`dedupe_rows`）统一要求
+`source` 解析后为列表，最多 100000 行，所有输出与输入深拷贝隔离，字段支持
+`paths.py` 点路径（含数组索引），配置字符串沿用模板/引用解析。`filter_rows` 的
+`conditions` 复用 `condition/if` 白名单运算符与缺失字段语义：缺失字段对 `exists`
+视为不存在、对 `is_null` 为真，其余比较按 `None` 处理（例如 `ne` 为真、关系比较
+不匹配）。`sort_rows` 将缺失字段与 `null` 同等处理，默认 `nulls=last`；类型不可
+比较时抛出带字段的结构化错误。`group_aggregate` 按首次出现顺序输出分组，数值聚合
+忽略缺失/`null` 值并拒绝 `bool` 与其它非数值；无有效数值时 `sum` 为 `0`，
+`avg`/`min`/`max` 为 `None`，`avg` 使用确定性 `float` 计算。`dedupe_rows` 缺省按
+整行去重，嵌套对象/数组使用排序键后的规范化 JSON 作为键；`keep=last` 保留每条键
+最后一次出现的行并维持其在原输入中的相对顺序。
+
+文件节点的安全模型：文件根目录必须由宿主通过
+`register_builtin_nodes(registry, file_root=...)` 显式注入；未注入时节点仍可注册，
+但执行会抛出 `NodeConfigError`，绝不回退到当前目录或任意绝对路径。所有 `path`
+（支持既有模板/引用解析）必须位于 `file_root` 内，绝对路径、`..` 穿越以及
+`resolve()` 后逃逸的符号链接都会被拒绝；`file_list` 不跟随符号链接。
+`file_write` 使用同目录临时文件和 `os.replace` 完成原子替换，默认禁止覆盖既有文件，
+且需要显式启用 `create_parents` 才会创建父目录。
+
+邮件节点的安全模型：邮件发送通过六边形端口 `EmailTransport.send(message)` 完成，
+`register_builtin_nodes(registry, email_transport=...)` 必须显式注入实现；未注入时
+节点仍可注册但执行抛出 `NodeConfigError`，不会默认连接任何 SMTP 服务器。内置
+`SmtpTransport(host, port, username, password, use_tls=..., use_ssl=..., timeout=...)`
+使用标准库 `smtplib` 与 `email.message.EmailMessage`，支持 STARTTLS/SSL 和超时；
+密码仅经构造注入，不会出现在 `repr`、日志、节点输出或错误详情中。`from`、`to`、
+`cc`、`subject`、`text`、`html`、`reply_to` 均支持既有模板/引用解析；严格校验邮箱
+格式并拒绝含换行/控制字符的 header 注入，收件人（`to` + `cc`）上限 50、subject
+上限 998 字符、正文总大小上限 1MiB。成功输出 `message_id`、`recipients` 计数与
+`subject`；transport/SMTP 异常统一包装为 `NodeExecutionError`，仅保留失败类别。
+
+子流程节点的六边形端口：`register_builtin_nodes(registry, subworkflow_resolver=...,
+max_subworkflow_depth=5)` 必须注入 `SubWorkflowResolver`（内置
+`InMemoryWorkflowResolver` 提供 `register`/`get`，重复注册报错）；未注入时节点仍可
+注册但执行抛出 `NodeConfigError`。`sub_workflow` 在父节点内同步复用同一
+`HandlerRegistry` 与 `WorkflowRunner`：`workflow_id` 必填并支持模板；`input` 是
+“目标字段 -> 常量/路径/模板”映射，缺省时把父节点输入整体作为子流程输入；
+`output_field` 可选，缺省使用 `output`。节点输出包含 `child_run_id`、`workflow_id`、
+`status` 与深拷贝隔离的子流程最终输出（单一出口节点取其输出，多出口节点按节点 ID
+映射）。调用链中出现重复 `workflow_id` 时抛出带 `call_chain` 的结构化环错误；嵌套
+深度超过 `max_subworkflow_depth`（默认 5，上限 20）时抛出结构化错误；子流程失败包装
+为 `NodeExecutionError`，详情仅含子 `run_id`、失败节点与错误摘要，不包含节点配置值。
 
 `condition/if` 的运算符白名单：`eq`、`ne`、`gt`、`gte`、`lt`、`lte`、
 `contains`、`not_contains`、`starts_with`、`ends_with`、`in`、`not_in`、
@@ -616,7 +682,9 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 测试覆盖领域模型、执行引擎、内置节点、持久化、应用服务、WSGI API 与 CLI：标识符与图结构校验、序列化、拓扑排序、
 兼容 type/kind 的处理器注册、上下文模板安全解析、分支合并、跳过传播、重试退避、
 事件顺序、幂等键、超时检查、运行记录序列化，以及 `set_fields`/`json_transform`/
-`csv_parse`/`csv_format`/`if`/`for_each`/`wait`/`http_request` 的成功与错误路径；
+`csv_parse`/`csv_format`/`if`/`for_each`/`wait`/`http_request`/`file_read`/
+`file_write`/`file_list`/`send_email`/`sub_workflow` 的成功与错误路径（路径穿越、
+符号链接逃逸、大小上限、base64 往返与原子写、子流程嵌套/环/深度/失败传播与输出隔离）；
 持久化测试还覆盖内存/SQLite CRUD、分页与时间/状态筛选、乐观并发冲突、SQLite
 迁移与事务回滚、Outbox 生命周期/退避、原子 `save_run_with_events` 与密钥不泄漏
 （SSRF、注入式 transport 与 opener、非 2xx、超时、密钥脱敏等）；应用测试覆盖服务 CRUD、
@@ -631,7 +699,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 - **v0.1 核心引擎**：已完成（领域模型、DAG 校验、同步 Runner、重试、跳过传播、事件与运行记录）。
 - **v0.2 调度与触发**：已完成（五字段 cron 与时区/misfire、Webhook HMAC 验签与幂等、手动触发、优先级队列/背压、每调度并发控制及 REST API）。
-- **v0.3 节点库**：进行中（manual/set_fields/json/csv/if/for_each/wait/http_request 已实现；邮件、子流程等待补）。
+- **v0.3 节点库**：已完成（manual/set_fields/json/csv/if/switch/for_each/wait/http_request、集合运算 filter/sort/group/dedupe、file_read/file_write/file_list、send_email、sub_workflow）。
 - **v0.4 持久化与 API**：基础闭环已完成（内存/SQLite 仓储、Outbox、SecretVault、`WorkflowService`、WSGI REST API、API Key、CLI、Docker/CI）；PostgreSQL、Redis 与 SQLAlchemy 适配仍为占位。
 - **v0.5 前端**：未开始（流程编辑器、运行监控、日志查看）。
 - **v0.6 插件 SDK 与生态**：未开始（第三方节点 SDK、示例插件、文档站）。
