@@ -1,6 +1,23 @@
 """Synchronous workflow execution engine for FlowForge."""
 
 from .clock import Clock, SystemClock
+from .checkpoint import (
+    CHECKPOINT_FORMAT,
+    CHECKPOINT_VERSION,
+    MAX_CHECKPOINT_BYTES,
+    Checkpoint,
+    CheckpointedWorkflowRunner,
+    CheckpointError,
+    CheckpointIntegrityError,
+    CheckpointNotFoundError,
+    CheckpointPhase,
+    CheckpointStore,
+    CheckpointStoreError,
+    CheckpointValidationError,
+    CheckpointWorkflowMismatchError,
+    FileCheckpointStore,
+    InMemoryCheckpointStore,
+)
 from .context import ExecutionContext
 from .errors import (
     DuplicateHandlerError,
@@ -25,6 +42,19 @@ from .retry import RetryPolicy
 from .runner import FailurePolicy, WorkflowRunner
 
 __all__ = [
+    "CHECKPOINT_FORMAT",
+    "CHECKPOINT_VERSION",
+    "MAX_CHECKPOINT_BYTES",
+    "Checkpoint",
+    "CheckpointError",
+    "CheckpointIntegrityError",
+    "CheckpointNotFoundError",
+    "CheckpointPhase",
+    "CheckpointStore",
+    "CheckpointStoreError",
+    "CheckpointValidationError",
+    "CheckpointWorkflowMismatchError",
+    "CheckpointedWorkflowRunner",
     "Clock",
     "DuplicateHandlerError",
     "EngineError",
@@ -34,7 +64,9 @@ __all__ = [
     "ExecutionContext",
     "ExecutionEvent",
     "FailurePolicy",
+    "FileCheckpointStore",
     "HandlerRegistry",
+    "InMemoryCheckpointStore",
     "InvalidRunIdError",
     "NodeHandler",
     "NodeResult",

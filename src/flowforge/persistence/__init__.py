@@ -1,5 +1,19 @@
 """Persistence ports and adapters for FlowForge."""
 
+from .dbapi import (
+    DDL_STATEMENTS,
+    SCHEMA_STATEMENTS,
+    SCHEMA_VERSION,
+    ConnectionFactory,
+    DBAPIConnection,
+    DBAPICursor,
+    DBAPIDatabase,
+    DBAPIOutbox,
+    DBAPIOutboxStore,
+    DBAPIRunRepository,
+    DBAPIStore,
+    DBAPIWorkflowRepository,
+)
 from .errors import (
     DuplicateRecordError,
     PersistenceError,
@@ -35,6 +49,16 @@ from .vault import (
 )
 
 __all__ = [
+    "ConnectionFactory",
+    "DBAPIConnection",
+    "DBAPICursor",
+    "DBAPIDatabase",
+    "DBAPIOutbox",
+    "DBAPIOutboxStore",
+    "DBAPIRunRepository",
+    "DBAPIStore",
+    "DBAPIWorkflowRepository",
+    "DDL_STATEMENTS",
     "DuplicateRecordError",
     "EnvSecretVault",
     "InMemoryOutbox",
@@ -48,6 +72,8 @@ __all__ = [
     "RecordNotFoundError",
     "RunRepository",
     "SECRET_REFERENCE_PREFIX",
+    "SCHEMA_STATEMENTS",
+    "SCHEMA_VERSION",
     "SQLiteDatabase",
     "SQLiteOutbox",
     "SQLiteOutboxStore",

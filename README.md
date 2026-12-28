@@ -2,7 +2,7 @@
 
 FlowForge 是一个开源、可自部署的工作流自动化平台，面向开发者与小团队。它把定时任务、Webhook、数据同步、通知、审批和报表等重复工作编排为可视化与代码双模式的 DAG 工作流。
 
-当前仓库包含 **v0.1 核心引擎**、**v0.2 调度与触发**、**v0.3 内置节点库**与 **v0.4 持久化/API/安全闭环**：不可变领域模型、JSON 序列化、结构校验、DAG 环检测、确定性拓扑排序、同步执行引擎、五字段 cron 调度与 misfire 策略、HMAC-SHA256 Webhook 验签、优先级运行队列与并发/背压控制、按节点 `config.kind` 分发的内置节点、零第三方依赖的内存/SQLite 仓储、事务 Outbox、密钥保险库、API 密钥与 scope 权限、审计哈希链、令牌桶限流与幂等存储、指标/健康检查/结构化日志、`WorkflowService` 应用服务、标准库 WSGI REST JSON API 与 CLI。节点 HTTP 客户端使用标准库 `urllib`，WSGI 服务使用标准库 `wsgiref`，SQLite 适配器使用标准库 `sqlite3`，时区解析使用标准库 `zoneinfo`；核心、应用服务与 HTTP 适配均不依赖 FastAPI、SQLAlchemy 或 Redis。
+当前仓库包含 **v0.1 核心引擎**、**v0.2 调度与触发**、**v0.3 内置节点库**、**v0.4 持久化/API/安全闭环**与 **v0.5 前端仪表盘与平台深化**（版本 0.5.0）：不可变领域模型、JSON 序列化、结构校验、DAG 环检测、确定性拓扑排序、同步执行引擎、五字段 cron 调度与 misfire 策略、HMAC-SHA256 Webhook 验签、优先级运行队列与并发/背压控制、按节点 `config.kind` 分发的内置节点、零第三方依赖的内存/SQLite 仓储、事务 Outbox、密钥保险库、API 密钥与 scope 权限、审计哈希链及查询/导出服务、令牌桶限流与幂等存储、指标/健康检查/结构化日志、`WorkflowService` 应用服务、标准库 WSGI REST JSON API 与 CLI，以及零构建运行监控仪表盘、统一任务队列/租约与 Redis Streams 协议适配、WSGI 防护中间件、工作流可移植包、执行检查点与恢复、凭据管理与轮换、工作流版本/差异、用量计量与配额、JSON/ZIP 备份与原子恢复。节点 HTTP 客户端使用标准库 `urllib`，WSGI 服务使用标准库 `wsgiref`，SQLite 适配器使用标准库 `sqlite3`，时区解析使用标准库 `zoneinfo`；核心、应用服务与 HTTP 适配均不依赖 FastAPI、SQLAlchemy 或 Redis。
 
 ## 架构
 
@@ -25,6 +25,7 @@ src/flowforge/
     ├── retry.py             # RetryPolicy 退避、抖动与可注入睡眠
     ├── models.py            # NodeResult、NodeRun、WorkflowRun、ErrorRecord
     ├── events.py            # 执行事件与观察者类型
+    ├── checkpoint.py        # 执行检查点、完整性校验与可恢复 Runner
     ├── clock.py             # 可注入系统时钟
     └── runner.py            # FailurePolicy 与拓扑 WorkflowRunner
 ├── nodes/
@@ -49,9 +50,15 @@ src/flowforge/
 │   ├── protocols.py         # WorkflowRepository/RunRepository/OutboxStore/SecretVault
 │   ├── memory.py            # 线程安全内存仓储与 Outbox（深拷贝隔离）
 │   ├── sqlite.py            # sqlite3 迁移、JSON 列、事务与原子 save_run_with_events
+│   ├── dbapi.py             # PEP 249 通用 SQL 适配器（可注入连接工厂，?/%s）
 │   ├── models.py            # OutboxEvent 与 JSON 冻结/时间工具
 │   ├── vault.py             # 环境变量/内存 SecretVault 与 secret:// 解析
 │   └── errors.py            # 版本冲突、重复记录、密钥错误（不含密钥值）
+├── credentials/
+│   ├── __init__.py          # 凭据公共 API 导出
+│   ├── models.py            # 凭据类型、字段 schema、版本元数据与脱敏
+│   ├── service.py           # 凭据 CRUD、双版本轮换、引用解析与过期查询
+│   └── errors.py            # 凭据校验/解析/轮换/保险库结构化错误
 ├── scheduling/
 │   ├── __init__.py          # 调度公共 API 导出
 │   ├── cron.py              # 五字段 cron 解析、匹配与下次触发时间
@@ -72,6 +79,8 @@ src/flowforge/
 │   ├── __init__.py          # 审计公共 API 导出
 │   ├── models.py            # AuditEvent、SHA-256 哈希链与规范化 JSON
 │   ├── store.py             # 线程安全内存审计日志、脱敏与 verify_chain
+│   ├── export.py            # JSONL 导出/导入校验与归档清单校验
+│   ├── service.py           # 查询分页、链校验报告、导出导入与保留归档
 │   └── errors.py            # 审计校验与链完整性错误
 ├── apiprotection/
 │   ├── __init__.py          # API 防护公共 API 导出
@@ -80,18 +89,39 @@ src/flowforge/
 │   ├── models.py            # 限流/幂等结果与请求指纹
 │   ├── _validation.py       # 内部输入校验辅助
 │   └── errors.py            # 限流/幂等结构化错误
+├── queue/
+│   ├── __init__.py          # 队列公共 API 导出
+│   ├── protocol.py          # TaskQueue 与 RedisStreamsClient 协议
+│   ├── models.py            # QueueTask、ClaimedTask 租约与 DeadLetter
+│   ├── memory.py            # 线程安全内存队列、重试退避与死信
+│   ├── redis_adapter.py     # Redis Streams 懒加载/协议适配器
+│   └── errors.py            # 队列校验与后端错误
 ├── observability/
 │   ├── __init__.py          # 可观测性公共 API 导出
 │   ├── metrics.py           # Counter/Gauge/Histogram、基数上限与 Prometheus 渲染
 │   ├── health.py            # 健康检查注册表、汇总状态与异常隔离
 │   ├── structured_logging.py# 单行 JSON 日志与递归敏感字段脱敏
 │   └── errors.py            # 指标与健康检查结构化错误
+├── metering/
+│   ├── __init__.py          # 计量公共 API 导出
+│   ├── models.py            # UsageEvent、QuotaDefinition 与窗口模型
+│   ├── service.py           # 用量记录、原子配额检查与报表聚合
+│   └── errors.py            # 配额超限与计量存储错误
+├── backup/
+│   ├── __init__.py          # 备份公共 API 导出
+│   ├── service.py           # 清单校验、JSON/ZIP 导出与原子恢复
+│   └── errors.py            # 备份完整性、版本与恢复冲突错误
 ├── app/
 │   ├── __init__.py          # 应用层公共 API 导出
+│   ├── dashboard.py         # 零构建运行监控仪表盘（自包含 HTML/CSS/JS、严格 CSP、WSGI 挂载）
 │   ├── errors.py            # NotFound/Conflict/Validation 应用错误与 HTTP 状态码
+│   ├── middleware.py        # WSGI 鉴权/限流/幂等/审计中间件
 │   ├── service.py           # WorkflowService、Page 与运行/调度/触发/Outbox 编排
 │   └── wsgi.py              # 标准库 WSGI REST JSON API、鉴权、Webhook 与请求限制
-└── cli.py                   # python -m flowforge.cli：validate/run/nodes/serve
+├── portability.py           # workflow JSON bundle 格式校验、序列化与原子读写
+├── versioning.py            # 工作流版本历史、内容摘要、回滚与版本差异
+├── workflow_diff.py         # 工作流结构与敏感字段脱敏差异
+└── cli.py                   # python -m flowforge.cli：validate/run/export/import/doctor/runs/nodes/version/serve
 ```
 
 设计约束：
@@ -103,9 +133,13 @@ src/flowforge/
 - **确定性图算法**：Kahn 拓扑排序使用最小堆稳定选择就绪节点；检测到环时通过 DFS 返回闭合环路径，例如 `a -> b -> c -> a`。
 - **兼容的 kind 分发**：`HandlerRegistry.register(NodeType, handler)` 保持原有行为；`register_kind(NodeType, kind, handler)` 可按 `config.kind` 注册多个节点。Runner 通过 `get_for_node()` 预检并在执行时分发，旧代码无需修改。
 - **安全默认**：路径与模板解析均不使用 `eval`；`http_request` 默认拒绝私网/本地地址和 URL 内嵌凭据，错误中的查询参数与敏感头会被脱敏；文件节点仅允许访问宿主注入的 `file_root` 内路径。
-- **六边形持久化**：`WorkflowRepository`、`RunRepository`、`OutboxStore` 与 `SecretVault` 均为 `typing.Protocol` 端口；内存实现使用锁与深拷贝隔离，SQLite 实现使用参数化查询、`schema_migrations` 版本表、事务和乐观并发 `expected_version` 校验。
+- **六边形持久化**：`WorkflowRepository`、`RunRepository`、`OutboxStore` 与 `SecretVault` 均为 `typing.Protocol` 端口；内存实现使用锁与深拷贝隔离，SQLite 实现使用参数化查询、`schema_migrations` 版本表、事务和乐观并发 `expected_version` 校验；通用 DB-API 适配器通过可注入连接工厂复用同一套 SQL，支持 SQLite `?` 与 PostgreSQL `%s`/`format` 参数风格。
 - **应用边界**：`WorkflowService` 通过依赖注入组合仓储、Runner、`HandlerRegistry`、`Scheduler`、`RunQueue` 与 `WebhookReceiver`，负责工作流校验、CRUD、同步运行、调度与触发入队以及 `WorkflowRun` 与 Outbox 事件的原子保存。
 - **零依赖 HTTP**：`create_wsgi_app()` 提供标准库 WSGI JSON API；鉴权使用 `hmac.compare_digest`，健康检查与 Webhook 接收公开（Webhook 使用 HMAC 验签），错误统一为结构化 JSON。
+- **零构建仪表盘**：`create_dashboard_app()` 与 `mount_dashboard()` 提供自包含 HTML/CSS/JS 运行监控页，无外部 CDN 或打包步骤；所有响应带严格 CSP，动态数据经服务端转义并使用原生 `fetch`/`textContent` 安全渲染，且不会把 API Key 写入页面。
+- **可恢复与可迁移**：检查点按节点生命周期持久化并在恢复时跳过已完成节点；工作流可移植包只包含定义且采用原子 `0600` 写入；备份包带清单摘要、计数、审计链头与凭据元数据（不含明文密钥），恢复前完整校验并支持原子回滚。
+- **队列与防护解耦**：`TaskQueue` 抽象统一优先级、可见性超时租约、幂等、退避与死信；Redis Streams 适配器只依赖鸭子类型客户端并按需懒加载，`FlowForgeMiddleware` 以可插拔端口组合鉴权、限流、幂等和审计。
+- **安全凭据边界**：`CredentialService` 将密文写入 `SecretVault`，仓储仅保存元数据；`resolve_parameters()` 仅解析 `{{credential:name.field}}`，异常、运行记录、检查点、审计与备份均不包含明文值。
 
 标识符约束：工作流、节点和边端点 ID 必须匹配 `^[A-Za-z][A-Za-z0-9_-]{0,63}$`。节点配置必须是 JSON 兼容值（有限浮点数、字符串、布尔值、`null`、对象与数组）。
 
@@ -227,6 +261,31 @@ print(json.dumps(run.to_dict(), ensure_ascii=False)[:120])
 `NodeRun` 记录状态、起止时间、耗时、尝试次数、输入输出及结构化错误，
 并可完整 `to_dict()` 序列化。同步执行下超时通过可注入时钟检查，至少保证
 节点前后与重试等待期间不会越过 deadline。
+
+### 检查点与恢复
+
+`CheckpointedWorkflowRunner` 包装现有 `WorkflowRunner`，在运行开始、每个节点
+完成及运行结束时保存带 SHA-256 校验和的不可变检查点。`InMemoryCheckpointStore`
+适合测试，`FileCheckpointStore` 以原子写入方式将 JSON 文件保存在指定目录；
+篡改、损坏或工作流/版本/节点布局不匹配的检查点会被拒绝。
+
+```python
+from flowforge import (
+    CheckpointedWorkflowRunner,
+    FileCheckpointStore,
+    WorkflowRunner,
+)
+
+store = FileCheckpointStore("./checkpoints")
+runner = CheckpointedWorkflowRunner(WorkflowRunner(registry), store)
+
+# 运行中断或失败后，已完成节点会被跳过，其余节点继续执行。
+run = runner.resume(workflow, run_id="sync-2026-01-01")
+print(runner.last_checkpoint.phase, run.status)
+```
+
+`resume()` 会复用检查点中记录的输入与节点输出；仅在 `run()` 时未完成或失败的
+节点会重新执行。已完成的运行再次恢复时直接返回原结果，不会重复调用处理器。
 
 ## 内置节点库
 
@@ -473,6 +532,56 @@ with SQLiteStore("flowforge.sqlite3") as store:
 
 `claim` 会原子地递增 `attempts` 并写入租约；`mark_failed` 使用 `base_delay * 2 ** (attempts - 1)`（受 `max_delay` 上限约束）计算 `next_attempt_at`。`SQLiteStore.transaction()` 可用于组合多个仓储操作，异常时整体回滚；`SQLiteRunRepository.save_run_with_events(...)` 单独使用时同样保证运行与事件原子提交。
 
+### 通用 DB-API 2.0 SQL 适配器
+
+`flowforge.persistence.dbapi` 提供不绑定具体驱动的 PEP 249 适配器：向 `DBAPIStore` 或
+`DBAPIDatabase` 注入一个返回 DB-API connection 的 callable，即可复用同一套
+`WorkflowRepository`、`RunRepository` 与 `OutboxStore` 实现。适配器幂等创建
+`workflows`、`runs`、`outbox_events` 表及查询索引，以文本保存 JSON 载荷，通过
+`commit`/`rollback` 管理事务并在 `close()` 时关闭连接。默认 `paramstyle="?"`
+适配 SQLite，PostgreSQL 驱动可传入 `paramstyle="%s"` 或 `paramstyle="format"`。
+
+```python
+import sqlite3
+
+from flowforge import DBAPIStore, RunStatus, WorkflowDefinition, WorkflowRun
+
+workflow = WorkflowDefinition(id="orders")
+run = WorkflowRun(run_id="run-1", workflow_id=workflow.id, status=RunStatus.RUNNING)
+
+with DBAPIStore(lambda: sqlite3.connect("flowforge.sqlite3")) as store:
+    version = store.workflows.save(workflow)  # 版本 1
+    store.runs.save(run)
+    store.outbox.enqueue("run", "run.completed", {"run_id": run.run_id})
+    for event in store.outbox.claim(limit=10, lease_seconds=60):
+        # 业务投递成功后调用 ack；失败时调用 mark_failed 写入指数退避
+        store.outbox.ack(event.id)
+```
+
+若多个线程共享同一个 SQLite 内存连接，连接工厂应传入 `check_same_thread=False`；
+适配器会用实例级锁串行化访问，也可为每个线程/进程创建独立的 `DBAPIStore`。
+
+PostgreSQL 只需替换连接工厂与参数风格（驱动由部署环境按需安装，核心引擎不导入驱动）：
+
+```python
+import psycopg
+from flowforge import DBAPIStore, WorkflowDefinition
+
+workflow = WorkflowDefinition(id="orders")
+
+with DBAPIStore(
+    lambda: psycopg.connect("postgresql://flowforge@localhost/flowforge"),
+    paramstyle="%s",
+) as store:
+    store.workflows.save(workflow)
+```
+
+`DBAPIStore.transaction()` 支持嵌套加入外层事务，未捕获异常会整体回滚；`save()` 与
+`delete()` 通过 `version` 列执行乐观并发校验并抛出 `VersionConflictError`。
+`DBAPIOutbox.claim()` 在事务内使用带 `attempts` 与 `next_attempt_at` 条件的原子更新，
+只有成功更新租约的 worker 会获得事件，避免并发重复投递；`mark_published()`/`ack()`
+确认投递，`mark_failed()` 按指数退避安排下次重试。
+
 节点配置中的 `secret://name` 引用通过 `SecretVault` 解析。`EnvSecretVault` 默认按引用名读取环境变量，也可传入 `prefix="FLOWFORGE_SECRET_"`；`InMemorySecretVault` 仅用于测试。密钥值不会出现在异常、`repr` 或错误详情中：
 
 ```python
@@ -482,6 +591,68 @@ config = resolve_config_secrets(
     vault,
 )
 # 仅完整字符串 "secret://name" 会被解析；嵌入文本中的引用保持原样
+```
+
+## 凭据管理与密钥轮换
+
+`flowforge.credentials` 在 `SecretVault` 之上管理结构化凭据元数据与密文值，内置 `api_key`、`basic_auth`、`oauth2_client` 与 `custom` 类型，并按字段 schema 校验必填项、长度、格式及未知字段；`custom` 可通过 `CredentialFieldSchema` 注入自定义 schema。凭据版本内容按 `flowforge.credential.<name>.v<version>` 写入 vault，仓储只保存不含密文的元数据。工作流节点参数中的 `{{credential:name.field}}` 在运行时递归解析，且异常、`repr`、审计事件和日志脱敏辅助函数都不会包含明文值。
+
+```python
+from datetime import timedelta
+
+from flowforge import (
+    CredentialService,
+    CredentialType,
+    InMemoryAuditLog,
+    InMemorySecretVault,
+)
+
+vault = InMemorySecretVault()  # 生产环境可注入任意可写 SecretVault 适配器
+audit = InMemoryAuditLog()
+service = CredentialService(vault, audit_log=audit)
+
+service.create(
+    "payments",
+    CredentialType.API_KEY,
+    {"api_key": "sk-live-example", "header_name": "X-API-Key"},
+    expires_at=None,
+)
+params = service.resolve_parameters(
+    {"headers": {"X-API-Key": "{{credential:payments.api_key}}"}}
+)
+
+# 轮换后新版本立即生效，旧版本在宽限期内仍可由显式版本或双密钥接口使用
+service.rotate("payments", {"api_key": "sk-rotated-example"}, grace_period=timedelta(hours=24))
+current, previous = service.resolve_dual_key("payments")
+service.complete_rotation("payments")  # 结束过渡期并删除旧版本密文
+
+due = service.expiring(within=timedelta(days=7))  # 即将过期凭据提醒查询
+safe_log = service.redact(params, secrets=[current["api_key"], previous["api_key"]])
+```
+
+轮换会写入 `credential.rotated` 审计事件（以及结束过渡期的 `credential.rotation_completed`），元数据只包含版本号与字段名，不含任何密钥值。`InMemoryCredentialRepository` 可作为测试用元数据仓储；对接外部存储时实现 `CredentialRepository` 协议并依赖注入即可。
+
+## 工作流差异与版本管理
+
+`workflow_diff` 提供两个 `WorkflowDefinition` 的结构化差异：工作流元数据、节点增删、节点字段及嵌套 `dict`/`list` 参数变化、边增删。结果对象 `WorkflowDiff` 不可变，可转为 JSON 字典或人读文本；`password`、`secret`、`token`、`api_key` 等敏感键默认脱敏为 `"***"`。
+
+`versioning` 提供 `WorkflowVersionStore` 协议和线程安全的内存实现 `InMemoryWorkflowVersionStore`。每次 `save` 生成按工作流递增的版本号与规范化 JSON 的 SHA-256；历史不会被修改，`rollback` 会追加一个恢复旧内容的新版本，`diff` 可直接比较任意两个版本。
+
+```python
+from flowforge import (
+    InMemoryWorkflowVersionStore,
+    WorkflowDefinition,
+    diff_workflows,
+    format_workflow_diff,
+)
+
+store = InMemoryWorkflowVersionStore()
+v1 = store.save(WorkflowDefinition(id="orders"))
+v2 = store.save(WorkflowDefinition(id="orders", name="订单处理"))
+
+diff = store.diff("orders", v1.version, v2.version)
+print(format_workflow_diff(diff))
+restored = store.rollback("orders", v1.version)  # 生成版本 3，计入新版本
 ```
 
 ## 应用服务与 HTTP API
@@ -562,6 +733,42 @@ from starlette.middleware.wsgi import WSGIMiddleware
 app = FastAPI()
 app.mount("/", WSGIMiddleware(create_wsgi_app(service)))
 ```
+
+### 运行监控仪表盘
+
+`flowforge.app.dashboard` 提供 v0.5 前端第一步：零构建运行监控仪表盘。页面由模块内置
+HTML/CSS/JS 组成，不依赖 CDN 或构建工具，通过现有 REST API 展示健康状态、工作流列表、
+最近运行及状态、节点级运行详情（状态、尝试次数、耗时与错误），并支持搜索、状态筛选、
+自动刷新与暂停/恢复。服务端配置值经 HTML 转义，浏览器端仅使用 `textContent` 渲染动态
+内容；`/dashboard` 与 `/dashboard/assets/*` 响应均附带 `default-src 'none'` 的严格
+`Content-Security-Policy`。
+
+```python
+from wsgiref.simple_server import make_server
+
+from flowforge import DashboardConfig, create_wsgi_app, mount_dashboard
+
+api_app = create_wsgi_app(service, api_key=None)  # 本地演示；生产环境由外层网关鉴权
+config = DashboardConfig(
+    title="FlowForge Operations",
+    api_base="/api/v1",
+    refresh_interval_seconds=10,
+)
+application = mount_dashboard(api_app, config)
+
+with make_server("127.0.0.1", 8000, application) as server:
+    server.serve_forever()
+```
+
+- `GET /dashboard`（以及 `/dashboard/`）返回仪表盘页面；`GET /dashboard/assets/dashboard.css`
+  与 `GET /dashboard/assets/dashboard.js` 返回本地静态资源，其他路径原样委托给被包装的
+  WSGI 应用。
+- `DashboardConfig` 的默认值为 `api_base="/api/v1"`、
+  `refresh_interval_seconds=15`、`title="FlowForge Dashboard"`。`api_base` 支持同源路径或
+  `http(s)://` 绝对 API 地址，拒绝凭据、查询串、片段与点路径；绝对 API 地址的源会自动加入
+  CSP `connect-src`。刷新间隔范围为 `1..3600` 秒，标题最长 160 字符且拒绝控制字符。
+- 若 REST API 开启 API Key，仪表盘不会将长期密钥嵌入 HTML/JS；生产部署应通过反向代理或
+  统一登录网关为同源 API 请求注入鉴权头，或在外层完成访问控制。
 
 ## 调度与触发（v0.2）
 
@@ -668,10 +875,10 @@ headers = {
 
 ## v0.4 鉴权、审计、API 防护与可观测性
 
-v0.4 新增四个仅依赖标准库、可独立注入的模块。它们目前作为库组件提供，**尚未接入现有 WSGI 路由**，应用层可按需组合使用：
+v0.4 新增四个仅依赖标准库、可独立注入的模块；它们既可直接作为库组件使用，也可通过 `FlowForgeMiddleware` 按需接入任意 WSGI 应用（`FlowForgeWSGIApp` 自身仍保留原有的简单 `api_key` 参数，不做强制改造）：
 
 - `flowforge.auth`：不可变 `Principal`、带 scope 校验的 API 密钥创建/校验；密钥明文只返回一次，存储仅保留加盐 PBKDF2 摘要。
-- `flowforge.audit`：线程安全的内存审计日志，事件通过 SHA-256 `previous_hash` 串联，`verify_chain()` 校验顺序、链接与内容哈希。
+- `flowforge.audit`：线程安全的内存审计日志，事件通过 SHA-256 `previous_hash` 串联。`AuditService` 提供按 actor/action/时间/结果过滤的查询分页与升降序、不抛异常的首个断裂点校验报告、JSONL 导出/导入预校验，以及按保留策略生成带 SHA-256 摘要的归档清单。
 - `flowforge.apiprotection`：`TokenBucketRateLimiter` 按任意 key（如 principal ID）独立限流；`IdempotencyStore` 以 `(scope, key)` 保存处理中/已完成状态，支持 lease、TTL、响应深拷贝回放与冲突检测。
 - `flowforge.observability`：`MetricsRegistry` 提供 Counter/Gauge/Histogram、label 校验、每指标基线上限与 Prometheus 文本渲染；`HealthCheckRegistry` 汇总 `healthy`/`degraded`/`unhealthy` 并隔离单个检查异常；`JsonLogFormatter` 输出单行 JSON 并递归将 `password`/`token`/`secret`/`authorization` 等敏感键替换为 `***`。
 
@@ -681,6 +888,9 @@ v0.4 新增四个仅依赖标准库、可独立注入的模块。它们目前作
 from flowforge import (
     ApiKeyHasher,
     AuditOutcome,
+    AuditRetentionPolicy,
+    AuditService,
+    AuditSortOrder,
     HealthCheckRegistry,
     IdempotencyState,
     IdempotencyStore,
@@ -732,6 +942,20 @@ audit.append(
 )
 audit.verify_chain()
 
+# 审计服务：查询、校验报告、JSONL 往返与归档清单
+audit_service = AuditService(audit)
+page = audit_service.query(
+    actor=principal.principal_id,
+    outcome=AuditOutcome.SUCCESS,
+    limit=50,
+    sort_order=AuditSortOrder.DESCENDING,
+)
+report = audit_service.verify_chain()
+exported = audit_service.export_jsonl()
+audit_service.import_jsonl(exported.jsonl)
+archive_plan = audit_service.archive(policy=AuditRetentionPolicy(retain_latest=100))
+assert archive_plan.sha256 == hashlib.sha256(archive_plan.manifest.jsonl.encode()).hexdigest()
+
 # 指标、健康检查与结构化日志
 metrics = MetricsRegistry(max_series_per_metric=1000)
 requests = metrics.counter(
@@ -773,25 +997,138 @@ logger.info(
 # access_token 在单行 JSON 中输出为 "***"
 ```
 
+### WSGI 鉴权与防护中间件
+
+`FlowForgeMiddleware`（或工厂函数 `create_middleware`）将 API 密钥鉴权、scope 授权、令牌桶限流、写请求幂等和审计哈希链接入 HTTP 层，可包裹任意 WSGI 应用：
+
+- 从 `Authorization: Bearer <key>` 或 `X-API-Key` 读取凭据；缺失、格式错误、未知、过期、撤销或主体禁用统一返回固定 401 JSON，不泄露密钥是否存在；scope 不足返回 403，未映射路由默认失败关闭（可通过 `default_scope` 指定兜底 scope）。
+- `ScopeRule(method, path_pattern, scope)` 支持 `*` 通配与 `{name}` 单段参数；默认规则覆盖 `FlowForgeWSGIApp` 的 `/api/v1/*` 路由。`/health` 默认豁免鉴权，仍会生成 `X-Request-ID` 并写审计事件。
+- 限流拒绝返回 429、`Retry-After` 与结构化错误；写请求携带 `Idempotency-Key` 时按“主体 + 键 + 方法/路径/查询/请求体指纹”去重，完成后重放缓存状态、响应头与响应体（`Idempotency-Replayed: true`），进行中或载荷不同返回 409，5xx 或下游异常会释放租约以便重试。
+- 审计记录包含 request_id、状态码、耗时、主体、方法、路径与所需 scope，不记录请求头、查询串或请求体；`auth_enabled`、`rate_limit_enabled`、`idempotency_enabled`、`audit_enabled` 可独立开关。
+
+```python
+from flowforge import (
+    FlowForgeMiddleware,
+    IdempotencyStore,
+    InMemoryApiKeyService,
+    InMemoryAuditLog,
+    MiddlewareConfig,
+    ScopeRule,
+    TokenBucketRateLimiter,
+)
+
+# api_app 可以是 FlowForgeWSGIApp，也可以是任意 WSGI callable
+protected_app = FlowForgeMiddleware(
+    api_app,
+    auth=auth,  # InMemoryApiKeyService 或实现 verify_api_key()/authenticate() 的端口
+    rate_limiter=TokenBucketRateLimiter(capacity=60, refill_rate=1.0),
+    idempotency_store=IdempotencyStore(),
+    audit_log=InMemoryAuditLog(),
+    config=MiddlewareConfig(
+        auth_exempt_paths=("/health", "/webhooks/*"),  # Webhook 使用自身 HMAC 验签
+        scope_rules=(
+            ScopeRule("GET", "/api/v1/workflows", "workflows:read"),
+            ScopeRule("POST", "/api/v1/workflows", "workflows:write"),
+            ScopeRule("GET", "/api/v1/workflows/{workflow_id}", "workflows:read"),
+        ),
+        max_body_bytes=1_048_576,
+    ),
+)
+```
+
+默认 `MiddlewareConfig` 四层全部开启，因此需要同时注入对应组件；只使用部分能力时关闭未用层即可，例如 `MiddlewareConfig(rate_limit_enabled=False, idempotency_enabled=False, audit_enabled=False)`。开启但缺少组件会立即抛出 `MiddlewareConfigurationError`，避免静默降级。包装 `FlowForgeWSGIApp` 时，底层应用应使用 `create_wsgi_app(service, api_key=None)`，由中间件统一完成 API 密钥与 scope 鉴权。
+
 指标基数上限按单个指标族生效：达到 `max_series_per_metric` 后，已有 label 组合仍可更新，新组合会抛出 `CardinalityLimitError` 而不是被静默丢弃。动态 label 模式在首次采样时锁定 label 名称集合。
+
+## 用量计量与配额
+
+`flowforge.metering` 提供可注入时钟、线程安全且零第三方依赖的 API 用量计量与配额能力：
+
+- `MeteringService` 按 `principal_id` / `api_key_id` 记录请求数、运行数与节点执行数；`record_usage()` 适合事件日志，`check_and_record()` 在同一原子操作内完成重复事件判定、配额检查与写入，避免并发透支。
+- 支持 `sliding`（默认 1 小时，可配置 `window_seconds`）、UTC 自然日 `daily` 与自然月 `monthly` 窗口；自然日/月窗口包含窗口起点并截止到 `now`，滑动窗口排除恰好到期的旧事件。
+- `QuotaDefinition` 可按主体或 API 密钥作用域配置；`hard_limit=True` 时超出 `limit` 会抛出 `QuotaExceededError` 且不写入事件，`soft_limit`（或关闭硬限额）命中时通过 `MeteringDecision.warnings` 返回非敏感告警。
+- `usage_for_window()` 返回指定窗口聚合与边界，`report(start, end)` 输出按 UTC 天和按 `(principal_id, api_key_id)` 的汇总；`InMemoryUsageStore` 实现 `UsageStore` 协议，PostgreSQL/Redis 等外部存储可通过鸭子类型注入并自行保证 `check_and_append` 的事务原子性。
+
+```python
+from datetime import datetime, timezone
+
+from flowforge import (
+    MeteringService,
+    QuotaDefinition,
+    UsageMetric,
+    WindowType,
+)
+
+metering = MeteringService()
+metering.set_quota(
+    QuotaDefinition(
+        quota_id="daily-runs",
+        metric=UsageMetric.RUNS,
+        window=WindowType.DAILY,
+        limit=100,
+        soft_limit=80,
+    )
+)
+
+# 原子检查并记录：超出硬配额时抛出 QuotaExceededError，不写入用量
+decision = metering.check_and_record(
+    principal_id="user-1",
+    api_key_id="key-1",
+    requests=1,
+    runs=1,
+    node_executions=4,
+    event_id="run-2026-12-28-001",  # 同一 event_id 重放幂等
+)
+if decision.warnings:
+    print("quota warning:", decision.warnings[0].quota_id)
+
+report = metering.report(
+    datetime(2026, 12, 1, tzinfo=timezone.utc),
+    datetime(2027, 1, 1, tzinfo=timezone.utc),
+    principal_id="user-1",
+)
+print(report.total.requests, report.by_day, report.by_key)
+```
 
 ## CLI
 
 `python -m flowforge.cli` 提供以下命令：
 
 ```bash
-PYTHONPATH=src python3 -m flowforge.cli validate workflow.json
-PYTHONPATH=src python3 -m flowforge.cli run workflow.json --input '{"name": "Ada"}'
+PYTHONPATH=src python3 -m flowforge.cli validate workflow.json --json
+PYTHONPATH=src python3 -m flowforge.cli run workflow.json --input '{"name": "Ada"}' --db flowforge.db
+PYTHONPATH=src python3 -m flowforge.cli export workflow.json --output bundle.json
+PYTHONPATH=src python3 -m flowforge.cli import bundle.json --db flowforge.db
+PYTHONPATH=src python3 -m flowforge.cli doctor --json
+PYTHONPATH=src python3 -m flowforge.cli runs --db flowforge.db --json
+PYTHONPATH=src python3 -m flowforge.cli runs show <run-id> --db flowforge.db --json
 PYTHONPATH=src python3 -m flowforge.cli nodes
+PYTHONPATH=src python3 -m flowforge.cli version --json
 PYTHONPATH=src python3 -m flowforge.cli serve
 ```
 
-- `validate <file.json>`：解析 JSON、校验 DAG 结构并检查内置节点 handler；成功输出摘要。
-- `run <file.json> [--input JSON]`：使用内置节点与内存仓储执行工作流，输出完整运行 JSON。
+- `validate <file.json> [--json]`：解析 JSON、校验 DAG 结构并检查内置节点 handler；输出 `valid`/`issues` 问题清单，错误时在 stderr 输出结构化问题。
+- `run <file.json> [--input JSON] [--db PATH]`：执行工作流并输出完整运行 JSON；未指定 `--db` 时使用内存仓储，指定后工作流与运行记录持久化到 SQLite。
+- `export <file.json|workflow-id> [--output FILE]`：导出单个工作流；也可用 `--workflow-id ID` 或 `--all` 从 `--db`/`FLOWFORGE_DB_PATH` 导出。省略 `--output` 时把 bundle JSON 写到 stdout。生成 `flowforge.portability.bundle` v1 格式（仅工作流定义，不包含密钥），文件以原子替换和 `0600` 权限写入。
+- `import <bundle.json> [--db PATH] [--replace] [--dry-run]`：校验整个 bundle 后以事务导入 SQLite；相同定义会幂等跳过，冲突定义需显式 `--replace`，任何冲突都会回滚整批导入。
+- `doctor [--json]`：检查 Python 版本、当前目录/临时目录/数据库目录权限、`FLOWFORGE_*` 配置及可选依赖（`psycopg`、`redis`、`sqlalchemy`）状态，输出结构化报告；不会输出 API Key 等配置值。
+- `runs [list] [--workflow-id ID] [--status STATUS] [--limit N] [--offset N] [--db PATH] [--json]`：列出持久化运行记录；`runs show <run-id>` 或 `runs <run-id>` 查看单条运行详情。
 - `nodes`：输出内置节点目录 JSON。
+- `version [--json]`：输出版本 JSON。
 - `serve`：用标准库 `wsgiref` 启动 API；读取 `FLOWFORGE_HOST`（默认 `127.0.0.1`）、`FLOWFORGE_PORT`（默认 `8000`）、`FLOWFORGE_API_KEY`（未设置则关闭鉴权）与 `FLOWFORGE_DB_PATH`（默认 `:memory:`）。启动日志不会输出 API Key。
 
-退出码约定：`0` 成功；`1` 运行失败或服务运行错误；`2` 参数、输入 JSON、工作流校验或配置错误；`130` 用户中断。
+所有命令均接受全局或子命令级 `--json` 与 `--verbose`。正常输出与错误（stderr）均为 JSON；默认不打印 traceback，仅 `--verbose` 时在错误对象中附带脱敏后的 traceback。退出码约定：`0` 成功；`1` 运行失败、导入/数据库冲突或环境检查失败；`2` 参数、输入 JSON、bundle 格式、工作流校验或配置错误；`130` 用户中断。
+
+Portability bundle 也可在 Python API 中直接使用：
+
+```python
+from flowforge import create_bundle, bundle_from_json, bundle_to_json
+
+bundle = create_bundle([workflow])
+text = bundle_to_json(bundle)
+restored = bundle_from_json(text)
+print([item.id for item in restored.workflows])
+```
 
 ## Docker
 
@@ -802,6 +1139,87 @@ FLOWFORGE_API_KEY=replace-me docker compose up --build
 ```
 
 Compose 中 `app` 将 SQLite 保存到命名卷 `/data/flowforge.sqlite3`；设置 `FLOWFORGE_DB_PATH=:memory:` 可切换为进程内存存储。`postgres` 与 `redis` 目前仅作为占位服务，尚未接入应用，默认不启动；需要时可执行 `docker compose --profile placeholders up`。生产部署应通过环境变量或密钥管理器提供 `FLOWFORGE_API_KEY` 与 `POSTGRES_PASSWORD`。
+
+## 备份与恢复
+
+`flowforge.backup` 提供带清单校验的 JSON/ZIP 备份包：导出工作流、运行记录、调度、审计链头与审计事件，以及凭据元数据（仅字段名与版本信息，不包含任何明文密钥或加密值）。清单包含格式版本、导出时间、SHA-256 摘要与各部分计数；恢复前会完成版本兼容、摘要、计数、审计哈希链与模型校验，不绑定具体存储，只依赖注入的仓储/调度/审计/凭据协议。
+
+```python
+from flowforge import BackupRestoreConflictError, BackupService, ConflictPolicy
+
+backup = BackupService(
+    workflows=workflow_repo,
+    runs=run_repo,
+    schedules=schedule_store,
+    audit=audit_log,
+    credentials=credential_repo,
+)
+package_text = backup.export_json()          # 或 export_zip() -> bytes
+summary = backup.export_summary()            # 仅元数据，可用于记录备份摘要
+
+plan = backup.plan_restore(package_text)     # 只读预览 create/overwrite/skip
+preview = backup.restore(
+    package_text,
+    policy=ConflictPolicy.SKIP,              # skip / overwrite / error
+    dry_run=True,
+)
+result = backup.restore(package_text, policy=ConflictPolicy.OVERWRITE)
+assert result.applied and result.created >= 0
+```
+
+- 冲突策略：`skip` 保留已有记录并跳过相同内容；`overwrite` 覆盖冲突记录但对完全一致的数据保持幂等跳过；`error` 在任何写入前抛 `BackupRestoreConflictError`。
+- 审计链只接受空链全量恢复或现有链前缀一致时的续接；存在分叉时拒绝恢复，避免破坏哈希链。
+- 非干跑恢复在进程内锁下执行，并在任一写入失败时通过快照补偿回滚已修改的部分；若注入的存储不支持回滚所需操作，会以结构化 `BackupError`/`BackupAtomicityError` 报告。
+
+## v0.5 前端仪表盘与平台深化
+
+v0.5 在不引入前端构建链和第三方运行时依赖的前提下，补齐了可观测、可治理、可恢复的自部署闭环：
+
+- **仪表盘与网关**：`DashboardWSGIApp` / `mount_dashboard()` 提供运行监控页、工作流与运行列表、节点详情、状态筛选、搜索和自动刷新；静态 HTML/CSS/JS 全部由标准库服务，页面使用严格 CSP 与 `textContent` 渲染，可挂载在鉴权后的 REST API 之前。
+- **API 防护中间件**：`FlowForgeMiddleware` 将 `InMemoryApiKeyService`、`TokenBucketRateLimiter`、`IdempotencyStore` 与 `InMemoryAuditLog` 组合到任意 WSGI 应用，按 `ScopeRule` 执行最小权限授权、幂等回放和脱敏审计。
+- **队列与执行恢复**：`flowforge.queue` 统一 `QueueTask`、`ClaimedTask` 租约、重试退避和死信；`CheckpointedWorkflowRunner` 在运行边界保存校验和检查点，恢复时只执行未完成节点。
+- **平台深化**：`portability` 导出版本化工作流包；`credentials` 管理结构化凭据与双版本轮换；`audit` 提供查询分页、哈希链报告与 JSONL 导出；`metering` 提供用量汇总和硬/软配额；`backup` 提供带完整性校验的 JSON/ZIP 备份与原子恢复。
+
+推荐的标准装配链路如下，测试 `tests/test_v05_e2e.py` 即按此链路覆盖创建→导入→鉴权触发→队列分发→转换与凭据执行→审计/计量→仪表盘→备份恢复：
+
+```python
+from flowforge import (
+    DashboardConfig,
+    FlowForgeMiddleware,
+    InMemoryQueue,
+    QueueTask,
+    create_wsgi_app,
+    mount_dashboard,
+)
+
+# auth、limiter、idempotency、audit 均为可注入组件
+secured_api = FlowForgeMiddleware(
+    create_wsgi_app(service),
+    auth=auth,
+    rate_limiter=limiter,
+    idempotency_store=idempotency,
+    audit_log=audit_log,
+)
+gateway = mount_dashboard(
+    secured_api,
+    DashboardConfig(api_base="/api/v1", title="FlowForge Operations"),
+)
+
+# API 触发写入 service.run_queue；worker 领取后转为通用队列任务并执行
+task_queue = InMemoryQueue(visibility_timeout=60, max_attempts=3)
+task_queue.enqueue(
+    QueueTask(task_id="run-1", payload={"workflow_id": "orders"})
+)
+claim = task_queue.dequeue(consumer="worker-1")
+if claim is not None:
+    try:
+        # 在节点执行边界用 credentials.resolve_parameters(node.config) 解析
+        # {{credential:name.field}}，不把明文写入运行记录或检查点
+        run = service.run_workflow(claim.task.payload["workflow_id"], {})
+        task_queue.ack(claim)
+    except Exception as exc:
+        task_queue.nack(claim, error=type(exc).__name__)
+```
 
 ## 运行测试
 
@@ -818,12 +1236,18 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 `file_write`/`file_list`/`send_email`/`sub_workflow` 的成功与错误路径（路径穿越、
 符号链接逃逸、大小上限、base64 往返与原子写、子流程嵌套/环/深度/失败传播与输出隔离）；
 持久化测试还覆盖内存/SQLite CRUD、分页与时间/状态筛选、乐观并发冲突、SQLite
-迁移与事务回滚、Outbox 生命周期/退避、原子 `save_run_with_events` 与密钥不泄漏
+迁移与事务回滚、Outbox 生命周期/退避、原子 `save_run_with_events`；通用 DB-API
+适配器测试使用 `sqlite3` 验证建表/索引、`?`/`%s` 参数适配、事务提交与回滚、
+独立连接并发版本冲突及并发 Outbox claim 不重复投递；节点与安全测试还覆盖密钥不泄漏
 （SSRF、注入式 transport 与 opener、非 2xx、超时、密钥脱敏等）；应用测试覆盖服务 CRUD、
 校验与冲突、运行+Outbox 原子保存、WSGI 鉴权/错误格式/分页/请求体上限；调度与触发测试
 覆盖 cron 解析与时区求值、misfire 策略、并发槽、Webhook HMAC 验签/重放/禁用/幂等、
-手动触发入队、队列优先级/容量背压与死信，以及 CLI `validate`/`run`/`nodes` 退出码
-（测试直接调用 WSGI，不联网）。v0.4 测试还覆盖 API 密钥与 scope、审计哈希链、令牌桶限流、幂等回放、指标并发计数与 Prometheus 渲染、健康检查异常隔离及 JSON 日志脱敏。
+手动触发入队、队列优先级/容量背压与死信，以及 CLI `validate`/`run`/`export`/`import`/`doctor`/`runs`/`version` 的退出码、JSON 输出、幂等导入、冲突回滚、环境自检与 `--verbose` 行为（测试直接调用 WSGI，不联网）。v0.4 测试还覆盖 API 密钥与 scope、审计哈希链、令牌桶限流、幂等回放、WSGI 中间件的 401/403/429/409 结构化错误与 request_id/审计脱敏、指标并发计数与 Prometheus 渲染、健康检查异常隔离及 JSON 日志脱敏。
+仪表盘测试覆盖页面结构与配置渲染、标题 HTML 转义、严格 CSP 与安全响应头、本地静态资源、
+404/405/HEAD 路由行为、WSGI 委托以及仪表盘与真实 REST API 的路径集成。v0.5 端到端测试
+`tests/test_v05_e2e.py` 串联可移植工作流包、鉴权/限流/幂等中间件、两级队列与租约、转换节点与
+凭据引用、检查点恢复、审计查询、用量配额、仪表盘挂载以及 JSON/ZIP 备份原子恢复，并覆盖
+401/403/429、凭据解析失败、备份篡改与冲突策略等错误路径。
 
 ## 路线图
 
@@ -833,7 +1257,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 - **v0.2 调度与触发**：已完成（五字段 cron 与时区/misfire、Webhook HMAC 验签与幂等、手动触发、优先级队列/背压、每调度并发控制及 REST API）。
 - **v0.3 节点库**：已完成（manual/set_fields/json/csv/if/switch/for_each/wait/http_request、集合运算 filter/sort/group/dedupe、file_read/file_write/file_list、send_email、sub_workflow）。
 - **v0.4 持久化与 API**：已完成（2026-12-28，版本 0.4.0：API 密钥/权限、审计哈希链、限流/幂等、可观测性，以及内存/SQLite 仓储、Outbox、SecretVault、`WorkflowService`、WSGI REST API、CLI、Docker/CI）；PostgreSQL、SQLAlchemy 与 Redis 适配仍为后续。
-- **v0.5 前端**：未开始（流程编辑器、运行监控、日志查看）。
+- **v0.5 前端仪表盘与平台深化**：已完成（2026-12-28，版本 0.5.0：零构建运行监控仪表盘及严格 CSP/WSGI 挂载、统一任务队列/租约与 Redis Streams 适配、WSGI 鉴权限流幂等审计中间件、审计查询导出、可移植工作流包、检查点恢复、凭据管理与轮换、版本/差异管理、用量计量配额、JSON/ZIP 备份与原子恢复）；拖拽流程编辑器和独立日志视图留待后续可视化迭代。
 - **v0.6 插件 SDK 与生态**：未开始（第三方节点 SDK、示例插件、文档站）。
 
 > Note: `docs/ci.yml` is the GitHub Actions workflow; copy it to `.github/workflows/ci.yml` to enable CI (the push token lacks `workflow` scope).

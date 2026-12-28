@@ -11,6 +11,7 @@ from typing import Any
 from .errors import AuditChainError, AuditValidationError
 from .models import (
     GENESIS_HASH,
+    SHA256_HEX_PATTERN,
     AuditEvent,
     AuditOutcome,
     compute_event_hash,
@@ -125,11 +126,112 @@ def _clone_event(event: AuditEvent) -> AuditEvent:
     return AuditEvent.from_dict(event.to_dict())
 
 
-class InMemoryAuditLog:
-    """Append-only, thread-safe in-memory audit log."""
+def _validate_anchor(anchor_hash: object, anchor_sequence: object) -> tuple[str, int]:
+    if not isinstance(anchor_hash, str) or SHA256_HEX_PATTERN.fullmatch(anchor_hash) is None:
+        raise AuditValidationError(
+            "anchor_hash must be a 64-character lowercase hexadecimal SHA-256 digest",
+            details={
+                "field": "anchor_hash",
+                "value_type": type(anchor_hash).__name__,
+            },
+        )
+    if (
+        isinstance(anchor_sequence, bool)
+        or not isinstance(anchor_sequence, int)
+        or anchor_sequence < 0
+    ):
+        raise AuditValidationError(
+            "anchor_sequence must be a non-negative integer",
+            details={
+                "field": "anchor_sequence",
+                "value": repr(anchor_sequence),
+            },
+        )
+    if anchor_sequence == 0 and anchor_hash != GENESIS_HASH:
+        raise AuditValidationError(
+            "anchor_hash must be GENESIS_HASH when anchor_sequence is 0",
+            details={"field": "anchor_hash"},
+        )
+    return anchor_hash, anchor_sequence
 
-    def __init__(self) -> None:
+
+def _validate_import_batch(
+    batch: Sequence[AuditEvent],
+    *,
+    anchor_hash: str,
+    anchor_sequence: int,
+) -> list[AuditEvent]:
+    for index, event in enumerate(batch):
+        if not isinstance(event, AuditEvent):
+            raise AuditChainError(
+                f"Audit chain entry at index {index} is not an AuditEvent",
+                reason="invalid_event",
+                sequence=None,
+                index=index,
+                expected_sequence=anchor_sequence + index + 1,
+            )
+    cloned = [_clone_event(event) for event in batch]
+    previous_hash = anchor_hash
+    for index, event in enumerate(cloned):
+        expected_sequence = anchor_sequence + index + 1
+        if event.sequence != expected_sequence:
+            raise AuditChainError(
+                f"Audit event sequence gap or reordering at index {index}: "
+                f"expected sequence {expected_sequence}, got {event.sequence}",
+                reason="sequence_mismatch",
+                sequence=event.sequence,
+                index=index,
+                event_id=event.event_id,
+                expected_sequence=expected_sequence,
+                expected=str(expected_sequence),
+                actual=str(event.sequence),
+            )
+        if event.previous_hash != previous_hash:
+            raise AuditChainError(
+                f"Audit event sequence {event.sequence} has an invalid "
+                "previous_hash link",
+                reason="previous_hash_mismatch",
+                sequence=event.sequence,
+                index=index,
+                event_id=event.event_id,
+                expected=previous_hash,
+                actual=event.previous_hash,
+            )
+        calculated_hash = event.calculate_hash()
+        if event.event_hash != calculated_hash:
+            raise AuditChainError(
+                f"Audit event sequence {event.sequence} failed hash verification",
+                reason="event_hash_mismatch",
+                sequence=event.sequence,
+                index=index,
+                event_id=event.event_id,
+                expected=calculated_hash,
+                actual=event.event_hash,
+            )
+        previous_hash = event.event_hash
+    return cloned
+
+
+class InMemoryAuditLog:
+    """Append-only, thread-safe in-memory audit log.
+
+    The log normally starts from :data:`GENESIS_HASH`.  After retention
+    archival has removed a valid prefix, it can be constructed with the
+    archived chain head so that appends continue from the retained anchor
+    without rewriting existing hashes.
+    """
+
+    def __init__(
+        self,
+        *,
+        anchor_hash: str = GENESIS_HASH,
+        anchor_sequence: int = 0,
+    ) -> None:
         self._lock = RLock()
+        (
+            self._anchor_hash,
+            self._anchor_sequence,
+        ) = _validate_anchor(anchor_hash, anchor_sequence)
         self._events: list[AuditEvent] = []
 
     def append(
@@ -178,11 +280,15 @@ class InMemoryAuditLog:
         )
 
         with self._lock:
-            sequence = len(self._events) + 1
+            sequence = (
+                self._events[-1].sequence
+                if self._events
+                else self._anchor_sequence
+            ) + 1
             previous_hash = (
                 self._events[-1].event_hash
                 if self._events
-                else GENESIS_HASH
+                else self._anchor_hash
             )
             event_id = uuid.uuid4().hex
             event_hash = compute_event_hash(
@@ -228,9 +334,12 @@ class InMemoryAuditLog:
                 details={"field": "sequence", "value": repr(sequence)},
             )
         with self._lock:
-            if sequence > len(self._events):
+            if sequence <= self._anchor_sequence:
                 return None
-            return _clone_event(self._events[sequence - 1])
+            index = sequence - self._anchor_sequence - 1
+            if index < 0 or index >= len(self._events):
+                return None
+            return _clone_event(self._events[index])
 
     def list(
         self,
@@ -356,14 +465,26 @@ class InMemoryAuditLog:
             )
 
     def latest_hash(self) -> str:
-        """Return the head hash, or the genesis hash when the log is empty."""
+        """Return the current head hash, or the retained anchor when empty."""
 
         with self._lock:
             return (
                 self._events[-1].event_hash
                 if self._events
-                else GENESIS_HASH
+                else self._anchor_hash
             )
+
+    @property
+    def anchor_hash(self) -> str:
+        """Hash immediately preceding the first retained event."""
+
+        return self._anchor_hash
+
+    @property
+    def anchor_sequence(self) -> int:
+        """Sequence number immediately preceding the first retained event."""
+
+        return self._anchor_sequence
 
     def verify_chain(
         self,
@@ -372,17 +493,30 @@ class InMemoryAuditLog:
         """Verify sequence continuity, previous-hash links, and event hashes."""
 
         with self._lock:
-            chain = (
-                list(self._events)
-                if events is None
-                else list(events)
+            if events is None:
+                chain = list(self._events)
+                anchor_hash = self._anchor_hash
+                anchor_sequence = self._anchor_sequence
+            else:
+                chain = list(events)
+                anchor_hash = GENESIS_HASH
+                anchor_sequence = 0
+            self._verify_chain_locked(
+                chain,
+                anchor_hash=anchor_hash,
+                anchor_sequence=anchor_sequence,
             )
-            self._verify_chain_locked(chain)
 
-    def _verify_chain_locked(self, chain: Sequence[object]) -> None:
-        previous_hash = GENESIS_HASH
+    def _verify_chain_locked(
+        self,
+        chain: Sequence[object],
+        *,
+        anchor_hash: str = GENESIS_HASH,
+        anchor_sequence: int = 0,
+    ) -> None:
+        previous_hash = anchor_hash
         for index, raw_event in enumerate(chain):
-            expected_sequence = index + 1
+            expected_sequence = anchor_sequence + index + 1
             if not isinstance(raw_event, AuditEvent):
                 raise AuditChainError(
                     f"Audit chain entry at index {index} is not an AuditEvent",
@@ -427,6 +561,141 @@ class InMemoryAuditLog:
                     actual=event.event_hash,
                 )
             previous_hash = event.event_hash
+
+    def snapshot(
+        self,
+        *,
+        after_sequence: int | None = None,
+        through_sequence: int | None = None,
+    ) -> tuple[AuditEvent, ...]:
+        """Return an immutable, ordered snapshot of retained events.
+
+        ``after_sequence`` and ``through_sequence`` are inclusive-exclusive
+        sequence bounds.  The method is used by the audit service to obtain a
+        consistent view for verification, export, and archival.
+        """
+
+        if after_sequence is not None and (
+            isinstance(after_sequence, bool)
+            or not isinstance(after_sequence, int)
+            or after_sequence < 0
+        ):
+            raise AuditValidationError(
+                "after_sequence must be a non-negative integer or None",
+                details={
+                    "field": "after_sequence",
+                    "value": repr(after_sequence),
+                },
+            )
+        if through_sequence is not None and (
+            isinstance(through_sequence, bool)
+            or not isinstance(through_sequence, int)
+            or through_sequence < 0
+        ):
+            raise AuditValidationError(
+                "through_sequence must be a non-negative integer or None",
+                details={
+                    "field": "through_sequence",
+                    "value": repr(through_sequence),
+                },
+            )
+        if (
+            after_sequence is not None
+            and through_sequence is not None
+            and after_sequence > through_sequence
+        ):
+            raise AuditValidationError(
+                "after_sequence must not exceed through_sequence",
+                details={
+                    "field": "after_sequence",
+                    "after_sequence": after_sequence,
+                    "through_sequence": through_sequence,
+                },
+            )
+        with self._lock:
+            return tuple(
+                _clone_event(event)
+                for event in self._events
+                if (after_sequence is None or event.sequence > after_sequence)
+                and (
+                    through_sequence is None
+                    or event.sequence <= through_sequence
+                )
+            )
+
+    def verify_chain_with_anchor(
+        self,
+        events: Sequence[AuditEvent],
+        *,
+        anchor_hash: str,
+        anchor_sequence: int,
+    ) -> None:
+        """Verify an externally supplied chain against an explicit anchor."""
+
+        _validate_anchor(anchor_hash, anchor_sequence)
+        self._verify_chain_locked(
+            list(events),
+            anchor_hash=anchor_hash,
+            anchor_sequence=anchor_sequence,
+        )
+
+    def import_events(self, events: Iterable[AuditEvent]) -> tuple[AuditEvent, ...]:
+        """Validate and append a contiguous batch of chained events.
+
+        The entire batch is verified against the current head before any
+        event is added.  Invalid, duplicate, or conflicting input leaves the
+        log untouched.
+        """
+
+        batch = list(events)
+        with self._lock:
+            temp = _validate_import_batch(
+                batch,
+                anchor_hash=self.latest_hash(),
+                anchor_sequence=(
+                    self._events[-1].sequence
+                    if self._events
+                    else self._anchor_sequence
+                ),
+            )
+            self._events.extend(temp)
+            return tuple(_clone_event(event) for event in temp)
+
+    def trim_to(self, sequence: int) -> tuple[AuditEvent, ...]:
+        """Remove a verified prefix and advance the chain anchor.
+
+        This operation is intended for retention archival.  It only accepts a
+        boundary that leaves the retained suffix contiguous and valid.  The
+        cut is atomic under the log lock and returns the removed events so a
+        caller can verify/persist them before treating the operation as
+        completed.
+        """
+
+        if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
+            raise AuditValidationError(
+                "sequence must be a non-negative integer",
+                details={"field": "sequence", "value": repr(sequence)},
+            )
+        with self._lock:
+            if sequence <= self._anchor_sequence:
+                return ()
+            if sequence > len(self._events) + self._anchor_sequence:
+                raise AuditValidationError(
+                    "sequence exceeds the retained chain head",
+                    details={
+                        "field": "sequence",
+                        "sequence": sequence,
+                        "head_sequence": len(self._events)
+                        + self._anchor_sequence,
+                    },
+                )
+            index = sequence - self._anchor_sequence
+            removed = tuple(self._events[:index])
+            if removed:
+                self._anchor_hash = removed[-1].event_hash
+                self._anchor_sequence = removed[-1].sequence
+                del self._events[:index]
+            return tuple(_clone_event(event) for event in removed)
 
     def __len__(self) -> int:
         with self._lock:

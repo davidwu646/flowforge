@@ -65,3 +65,27 @@ class AuditChainError(AuditError):
         if details is not None:
             payload.update(details)
         super().__init__(message, details=payload)
+
+
+class AuditExportError(AuditError):
+    """Raised when an audit chain cannot be exported or serialized safely."""
+
+    code = "AUDIT_EXPORT_ERROR"
+
+
+class AuditImportError(AuditError):
+    """Raised when an audit export conflicts with the target chain."""
+
+    code = "AUDIT_IMPORT_ERROR"
+
+
+class AuditArchiveError(AuditError):
+    """Raised when audit archive storage or retention fails."""
+
+    code = "AUDIT_ARCHIVE_ERROR"
+
+
+class AuditArchiveIntegrityError(AuditArchiveError):
+    """Raised when an audit archive manifest or segment is invalid."""
+
+    code = "AUDIT_ARCHIVE_INTEGRITY_ERROR"
