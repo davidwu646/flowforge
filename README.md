@@ -2,7 +2,7 @@
 
 FlowForge 是一个开源、可自部署的工作流自动化平台，面向开发者与小团队。它把定时任务、Webhook、数据同步、通知、审批和报表等重复工作编排为可视化与代码双模式的 DAG 工作流。
 
-当前仓库包含 **v0.1 核心引擎**、**v0.2 调度与触发**、**v0.3 内置节点库**与 **v0.4 持久化/应用服务/HTTP API 基础闭环**：不可变领域模型、JSON 序列化、结构校验、DAG 环检测、确定性拓扑排序、同步执行引擎、五字段 cron 调度与 misfire 策略、HMAC-SHA256 Webhook 验签、优先级运行队列与并发/背压控制、按节点 `config.kind` 分发的内置节点、零第三方依赖的内存/SQLite 仓储、事务 Outbox、密钥保险库、`WorkflowService` 应用服务、标准库 WSGI REST JSON API 与 CLI。节点 HTTP 客户端使用标准库 `urllib`，WSGI 服务使用标准库 `wsgiref`，SQLite 适配器使用标准库 `sqlite3`，时区解析使用标准库 `zoneinfo`；核心、应用服务与 HTTP 适配均不依赖 FastAPI、SQLAlchemy 或 Redis。
+当前仓库包含 **v0.1 核心引擎**、**v0.2 调度与触发**、**v0.3 内置节点库**与 **v0.4 持久化/API/安全闭环**：不可变领域模型、JSON 序列化、结构校验、DAG 环检测、确定性拓扑排序、同步执行引擎、五字段 cron 调度与 misfire 策略、HMAC-SHA256 Webhook 验签、优先级运行队列与并发/背压控制、按节点 `config.kind` 分发的内置节点、零第三方依赖的内存/SQLite 仓储、事务 Outbox、密钥保险库、API 密钥与 scope 权限、审计哈希链、令牌桶限流与幂等存储、指标/健康检查/结构化日志、`WorkflowService` 应用服务、标准库 WSGI REST JSON API 与 CLI。节点 HTTP 客户端使用标准库 `urllib`，WSGI 服务使用标准库 `wsgiref`，SQLite 适配器使用标准库 `sqlite3`，时区解析使用标准库 `zoneinfo`；核心、应用服务与 HTTP 适配均不依赖 FastAPI、SQLAlchemy 或 Redis。
 
 ## 架构
 
@@ -63,6 +63,29 @@ src/flowforge/
 │   ├── dispatch.py          # RunRequest、RunQueue、Dispatcher 与幂等/重试
 │   ├── webhook.py           # WebhookEndpoint、WebhookReceiver 与 HMAC 验签
 │   └── errors.py            # Webhook 验签/重放/禁用/负载错误
+├── auth/
+│   ├── __init__.py          # 鉴权公共 API 导出
+│   ├── models.py            # Principal、API Key 元数据与 scope 运算
+│   ├── service.py           # PBKDF2 哈希、内存 API Key 存储与校验
+│   └── errors.py            # 鉴权与 scope 结构化错误
+├── audit/
+│   ├── __init__.py          # 审计公共 API 导出
+│   ├── models.py            # AuditEvent、SHA-256 哈希链与规范化 JSON
+│   ├── store.py             # 线程安全内存审计日志、脱敏与 verify_chain
+│   └── errors.py            # 审计校验与链完整性错误
+├── apiprotection/
+│   ├── __init__.py          # API 防护公共 API 导出
+│   ├── rate_limit.py        # 按 key/principal 隔离的令牌桶限流器
+│   ├── idempotency.py       # 带 lease 与 TTL 的幂等键状态机
+│   ├── models.py            # 限流/幂等结果与请求指纹
+│   ├── _validation.py       # 内部输入校验辅助
+│   └── errors.py            # 限流/幂等结构化错误
+├── observability/
+│   ├── __init__.py          # 可观测性公共 API 导出
+│   ├── metrics.py           # Counter/Gauge/Histogram、基数上限与 Prometheus 渲染
+│   ├── health.py            # 健康检查注册表、汇总状态与异常隔离
+│   ├── structured_logging.py# 单行 JSON 日志与递归敏感字段脱敏
+│   └── errors.py            # 指标与健康检查结构化错误
 ├── app/
 │   ├── __init__.py          # 应用层公共 API 导出
 │   ├── errors.py            # NotFound/Conflict/Validation 应用错误与 HTTP 状态码
@@ -643,6 +666,115 @@ headers = {
 - **每调度并发**：`Schedule.max_concurrent` 由 `Scheduler.concurrency`（`ConcurrencyGuard`）以非阻塞方式控制；worker 可调用 `acquire()`，返回 `False` 表示已达到并发上限并跳过本次执行，或使用 `with scheduler.acquire_slot(schedule) as acquired:` 自动释放。不同调度之间互不影响。
 - **幂等窗口**：默认 5 分钟，基于注入时钟计算；过期后的相同幂等键可再次入队。
 
+## v0.4 鉴权、审计、API 防护与可观测性
+
+v0.4 新增四个仅依赖标准库、可独立注入的模块。它们目前作为库组件提供，**尚未接入现有 WSGI 路由**，应用层可按需组合使用：
+
+- `flowforge.auth`：不可变 `Principal`、带 scope 校验的 API 密钥创建/校验；密钥明文只返回一次，存储仅保留加盐 PBKDF2 摘要。
+- `flowforge.audit`：线程安全的内存审计日志，事件通过 SHA-256 `previous_hash` 串联，`verify_chain()` 校验顺序、链接与内容哈希。
+- `flowforge.apiprotection`：`TokenBucketRateLimiter` 按任意 key（如 principal ID）独立限流；`IdempotencyStore` 以 `(scope, key)` 保存处理中/已完成状态，支持 lease、TTL、响应深拷贝回放与冲突检测。
+- `flowforge.observability`：`MetricsRegistry` 提供 Counter/Gauge/Histogram、label 校验、每指标基线上限与 Prometheus 文本渲染；`HealthCheckRegistry` 汇总 `healthy`/`degraded`/`unhealthy` 并隔离单个检查异常；`JsonLogFormatter` 输出单行 JSON 并递归将 `password`/`token`/`secret`/`authorization` 等敏感键替换为 `***`。
+
+根包同时导出上述主要 API。由于 `auth` 与 `apiprotection` 都定义但含义不同的 `MAX_SCOPE_LENGTH`，根包分别以 `AUTH_MAX_SCOPE_LENGTH` 和 `APIPROTECTION_MAX_SCOPE_LENGTH` 提供别名，避免覆盖。
+
+```python
+from flowforge import (
+    ApiKeyHasher,
+    AuditOutcome,
+    HealthCheckRegistry,
+    IdempotencyState,
+    IdempotencyStore,
+    InMemoryApiKeyService,
+    InMemoryAuditLog,
+    MetricsRegistry,
+    Principal,
+    TokenBucketRateLimiter,
+    compute_request_fingerprint,
+)
+
+# API 密钥与 scope
+auth = InMemoryApiKeyService(hasher=ApiKeyHasher(iterations=100_000))
+auth.set_principal(
+    Principal(principal_id="user-1", name="Ada", scopes={"workflows:*", "runs:read"})
+)
+created = auth.create_api_key("user-1", name="ci", scopes={"workflows:read"})
+principal = auth.verify_api_key(created.api_key)
+principal.require_scope("workflows:read")  # 缺少 scope 时抛出 InsufficientScopeError
+
+# 限流与幂等
+limiter = TokenBucketRateLimiter(capacity=60, refill_rate=1.0)
+decision = limiter.try_acquire(principal.principal_id)
+fingerprint = compute_request_fingerprint("POST", "/api/v1/workflows", {"name": "orders"})
+idempotency = IdempotencyStore()
+begun = idempotency.begin(principal.principal_id, "create-orders", fingerprint)
+if begun.state is IdempotencyState.NEW:
+    assert begun.lease is not None
+    idempotency.complete(
+        principal.principal_id,
+        "create-orders",
+        begun.lease,
+        201,
+        {"workflow_id": "wf-1"},
+    )
+replay = idempotency.begin(principal.principal_id, "create-orders", fingerprint)
+assert replay.state is IdempotencyState.COMPLETED
+
+# 审计哈希链
+audit = InMemoryAuditLog()
+audit.append(
+    principal.principal_id,
+    "api_key.create",
+    "api_key",
+    created.key_id,
+    AuditOutcome.SUCCESS,
+    request_id="req-1",
+    metadata={"scopes": sorted(created.metadata.scopes)},
+)
+audit.verify_chain()
+
+# 指标、健康检查与结构化日志
+metrics = MetricsRegistry(max_series_per_metric=1000)
+requests = metrics.counter(
+    "flowforge_http_requests_total",
+    "HTTP requests",
+    label_names=("method", "status"),
+)
+requests.inc(labels={"method": "POST", "status": "201"})
+duration = metrics.histogram(
+    "flowforge_http_request_duration_seconds",
+    "Request latency",
+    label_names=("method",),
+    buckets=(0.05, 0.1, 0.5, 1.0),
+)
+duration.observe(0.08, labels={"method": "POST"})
+prometheus_text = metrics.render_prometheus()
+snapshot = metrics.snapshot()
+
+health = HealthCheckRegistry()
+health.register("auth_store", lambda: True)
+health.register("cache", lambda: {"status": "degraded", "latency_ms": 25})
+report = health.run()  # report.overall == "degraded"
+```
+
+`JsonLogFormatter` 可直接挂到标准库 `logging.Handler`：
+
+```python
+import logging
+from flowforge import JsonLogFormatter
+
+handler = logging.StreamHandler()
+handler.setFormatter(JsonLogFormatter())
+logger = logging.getLogger("flowforge.demo")
+logger.addHandler(handler)
+logger.info(
+    "workflow created",
+    extra={"request_id": "req-1", "metadata": {"access_token": "secret"}},
+)
+# access_token 在单行 JSON 中输出为 "***"
+```
+
+指标基数上限按单个指标族生效：达到 `max_series_per_metric` 后，已有 label 组合仍可更新，新组合会抛出 `CardinalityLimitError` 而不是被静默丢弃。动态 label 模式在首次采样时锁定 label 名称集合。
+
 ## CLI
 
 `python -m flowforge.cli` 提供以下命令：
@@ -691,7 +823,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 校验与冲突、运行+Outbox 原子保存、WSGI 鉴权/错误格式/分页/请求体上限；调度与触发测试
 覆盖 cron 解析与时区求值、misfire 策略、并发槽、Webhook HMAC 验签/重放/禁用/幂等、
 手动触发入队、队列优先级/容量背压与死信，以及 CLI `validate`/`run`/`nodes` 退出码
-（测试直接调用 WSGI，不联网）。
+（测试直接调用 WSGI，不联网）。v0.4 测试还覆盖 API 密钥与 scope、审计哈希链、令牌桶限流、幂等回放、指标并发计数与 Prometheus 渲染、健康检查异常隔离及 JSON 日志脱敏。
 
 ## 路线图
 
@@ -700,7 +832,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 - **v0.1 核心引擎**：已完成（领域模型、DAG 校验、同步 Runner、重试、跳过传播、事件与运行记录）。
 - **v0.2 调度与触发**：已完成（五字段 cron 与时区/misfire、Webhook HMAC 验签与幂等、手动触发、优先级队列/背压、每调度并发控制及 REST API）。
 - **v0.3 节点库**：已完成（manual/set_fields/json/csv/if/switch/for_each/wait/http_request、集合运算 filter/sort/group/dedupe、file_read/file_write/file_list、send_email、sub_workflow）。
-- **v0.4 持久化与 API**：基础闭环已完成（内存/SQLite 仓储、Outbox、SecretVault、`WorkflowService`、WSGI REST API、API Key、CLI、Docker/CI）；PostgreSQL、Redis 与 SQLAlchemy 适配仍为占位。
+- **v0.4 持久化与 API**：已完成（2026-12-28，版本 0.4.0：API 密钥/权限、审计哈希链、限流/幂等、可观测性，以及内存/SQLite 仓储、Outbox、SecretVault、`WorkflowService`、WSGI REST API、CLI、Docker/CI）；PostgreSQL、SQLAlchemy 与 Redis 适配仍为后续。
 - **v0.5 前端**：未开始（流程编辑器、运行监控、日志查看）。
 - **v0.6 插件 SDK 与生态**：未开始（第三方节点 SDK、示例插件、文档站）。
 
