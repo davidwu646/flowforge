@@ -40,6 +40,7 @@ src/flowforge/
 │   ├── loop.py              # loop/for_each
 │   ├── delay.py             # delay/wait（可注入 sleep）
 │   ├── http_request.py      # action/http_request（urllib、SSRF、可注入 transport）
+│   ├── notify.py            # action/webhook_notify、slack_notify、chat_webhook（签名/模板/脱敏）
 │   ├── file_nodes.py        # action/file_read、file_write、file_list（file_root 沙箱）
 │   ├── email_nodes.py       # action/send_email（smtplib、EmailTransport 可注入）
 │   ├── subworkflow.py       # action/sub_workflow（SubWorkflowResolver、环与深度保护）
@@ -96,6 +97,12 @@ src/flowforge/
 │   ├── memory.py            # 线程安全内存队列、重试退避与死信
 │   ├── redis_adapter.py     # Redis Streams 懒加载/协议适配器
 │   └── errors.py            # 队列校验与后端错误
+├── worker/
+│   ├── __init__.py          # 工作者公共 API 导出
+│   ├── models.py            # WorkerLease、TaskClaim、HeartbeatRecord 与停机报告
+│   ├── lease.py             # LeaseManager 协议与单调 fencing token 内存实现
+│   ├── heartbeat.py         # 心跳监控、失联判定与优雅停机运行时
+│   └── errors.py            # 租约、fencing 与心跳结构化错误
 ├── observability/
 │   ├── __init__.py          # 可观测性公共 API 导出
 │   ├── metrics.py           # Counter/Gauge/Histogram、基数上限与 Prometheus 渲染
@@ -111,6 +118,12 @@ src/flowforge/
 │   ├── __init__.py          # 备份公共 API 导出
 │   ├── service.py           # 清单校验、JSON/ZIP 导出与原子恢复
 │   └── errors.py            # 备份完整性、版本与恢复冲突错误
+├── tenancy/
+│   ├── __init__.py          # 多租户公共 API 导出
+│   ├── models.py            # Workspace、Membership、角色权限矩阵、邀请与配额
+│   ├── service.py           # 工作区、成员、邀请加入与配额管理服务
+│   ├── guard.py             # 仓储隔离守卫、跨租户拒绝与审计钩子
+│   └── errors.py            # 权限、邀请、跨租户与配额结构化错误
 ├── app/
 │   ├── __init__.py          # 应用层公共 API 导出
 │   ├── dashboard.py         # 零构建运行监控仪表盘（自包含 HTML/CSS/JS、严格 CSP、WSGI 挂载）
@@ -309,6 +322,9 @@ print(runner.last_checkpoint.phase, run.status)
 | `loop` | `for_each` | 对列表逐项执行简单字段提取/映射并汇总 | `items`、`fields`/`mapping`/`extract`、`max_items`（默认 1000，最大 10000） |
 | `delay` | `wait` | 等待指定秒数，校验非负且不超过上限（默认 300 秒） | `seconds` |
 | `action` | `http_request` | 标准库 `urllib` HTTP(S) 请求、状态码与 JSON/文本解析 | `method`、`url`、`headers`、`body`/`json_body`、`timeout`、`response`、`raise_for_status`、`allow_private` |
+| `action` | `webhook_notify` | POST JSON Webhook，支持模板、自定义头、HMAC-SHA256 签名与注入 `transport` | `url`（必填）、`payload`、`headers`、`timeout`、`raise_for_status`、`hmac_secret`、`hmac_header`、`allow_private` |
+| `action` | `slack_notify` | 构造并发送 Slack 兼容消息（`text` 与 `blocks` 子集） | `url`、`text`/`message`、`blocks`、`headers`、`timeout`、`hmac_secret` |
+| `action` | `chat_webhook` | 通用聊天 Webhook：Slack、飞书/Lark、钉钉兼容 payload；钉钉可选 URL 加签 | `provider`、`url`、`text`/`message`、`blocks`、`msg_type`、`secret`、`hmac_secret` |
 | `action` | `file_read` | 读取 `file_root` 内文件，支持 UTF-8/base64，超限报错不截断 | `path`、`encoding`、`max_bytes`（默认 1MiB，最大 10MiB） |
 | `action` | `file_write` | 原子写入 `file_root` 内文件（同目录临时文件 + `os.replace`） | `path`、`content`、`encoding`、`overwrite`、`create_parents`（上限 10MiB） |
 | `action` | `file_list` | 列出 `file_root` 内条目，支持 `fnmatch`、递归与截断标记 | `path`、`pattern`、`recursive`、`max_entries`（默认 1000，最大 10000） |
@@ -485,6 +501,16 @@ print(run.status, run.outputs["notify"])
 状态码、截断响应体与脱敏后的头），设置 `raise_for_status=false` 则返回
 `{"ok": false, "status": ...}`。错误日志与异常详情会移除 URL 用户信息、查询串及
 `Authorization`/`Cookie`/`Set-Cookie` 等敏感头，避免把密钥写入日志。
+
+通知节点沿用相同的公网目标校验（拒绝 `169.254.169.254` 等元数据/私网地址与
+非 HTTP(S) 协议），并支持通过构造参数或 `register_builtin_nodes(transport=...)`
+注入测试 transport。`webhook_notify` 默认以 `X-Webhook-Signature: sha256=<hex>`
+对请求体计算 HMAC；`slack_notify`/`chat_webhook` 复用同一发送与脱敏链路，
+`chat_webhook` 的 `provider` 可选 `generic`、`slack`、`feishu`/`lark` 或
+`dingtalk`，钉钉设置 `secret` 时自动追加 `timestamp` 与 `sign` 查询参数。
+消息与 payload 支持 `{{path}}` 输入模板、`{{path|默认值}}` 缺省值语法；缺失变量
+默认抛出 `TemplateResolutionError`。调试/错误日志会隐藏 URL 路径与查询串、
+签名头及 `authorization`、`token`、`secret` 等敏感字段。
 
 ## 持久化与密钥
 
@@ -1090,6 +1116,51 @@ report = metering.report(
 print(report.total.requests, report.by_day, report.by_key)
 ```
 
+## 多租户工作区
+
+`flowforge.tenancy` 提供零第三方依赖的多租户边界、成员角色、邀请加入、仓储隔离和每工作区配额：
+
+- `Role` 与 `Permission` 构成显式权限矩阵：`viewer` 只读，`editor` 可创建/更新工作流并执行/取消运行，`admin` 可管理工作区和成员及删除工作流，`owner` 额外拥有删除工作区权限；服务同时保护最后一个 owner，禁止被降级或移除。
+- `TenancyService` 管理工作区、成员关系、配额和单次邀请。邀请令牌使用高熵随机值，仓储仅保存 SHA-256 哈希，支持注入时钟、过期时间、撤销、指定受邀主体和并发安全的单次接受。
+- `RepositoryIsolationGuard` 包装现有 `WorkflowRepository` / `RunRepository`，按工作区维护资源归属，所有读取、列表和计数仅返回当前租户资源；访问其他租户或未归属记录会抛出 `CrossTenantAccessError`，并通过兼容 `InMemoryAuditLog.append` 的审计钩子记录拒绝事件。
+- `WorkspaceQuota` 限制每工作区工作流数量及 `pending`/`running` 并发运行数量；新建工作流和进入活动状态的运行在守卫锁内原子校验，超限时抛出 `WorkspaceQuotaExceededError` 并记录审计事件。
+- 持久化存储可通过 `TenancyStore` 协议注入；同一组底层仓储应共享一个 `RepositoryIsolationGuard`，以确保归属索引一致。
+
+```python
+from flowforge import (
+    InMemoryAuditLog,
+    InMemoryRunRepository,
+    InMemoryWorkflowRepository,
+    RepositoryIsolationGuard,
+    Role,
+    TenancyService,
+    WorkflowDefinition,
+)
+
+tenancy = TenancyService()
+workspace = tenancy.create_workspace("alice", "Payments")
+issued = tenancy.invite_member("alice", workspace.workspace_id, "bob", Role.EDITOR)
+membership = tenancy.accept_invitation(issued.token, "bob")  # 仅返回一次明文令牌
+tenancy.set_workspace_quota(
+    "alice", workspace.workspace_id, max_workflows=50, max_concurrent_runs=5
+)
+
+audit = InMemoryAuditLog()
+guard = RepositoryIsolationGuard(
+    InMemoryWorkflowRepository(),
+    InMemoryRunRepository(),
+    audit_hook=audit,
+    quota_provider=tenancy.get_workspace_quota,
+)
+workflows = tenancy.workflow_repository(guard, "alice", workspace.workspace_id)
+workflows.save(WorkflowDefinition(id="sync-orders"))
+
+# 另一工作区的守卫视图看不到该工作流，并会拒绝跨租户访问及写入审计事件
+other = tenancy.create_workspace("carol", "Other")
+other_workflows = tenancy.workflow_repository(guard, "carol", other.workspace_id)
+assert other_workflows.list() == []
+```
+
 ## CLI
 
 `python -m flowforge.cli` 提供以下命令：
@@ -1177,7 +1248,7 @@ v0.5 在不引入前端构建链和第三方运行时依赖的前提下，补齐
 
 - **仪表盘与网关**：`DashboardWSGIApp` / `mount_dashboard()` 提供运行监控页、工作流与运行列表、节点详情、状态筛选、搜索和自动刷新；静态 HTML/CSS/JS 全部由标准库服务，页面使用严格 CSP 与 `textContent` 渲染，可挂载在鉴权后的 REST API 之前。
 - **API 防护中间件**：`FlowForgeMiddleware` 将 `InMemoryApiKeyService`、`TokenBucketRateLimiter`、`IdempotencyStore` 与 `InMemoryAuditLog` 组合到任意 WSGI 应用，按 `ScopeRule` 执行最小权限授权、幂等回放和脱敏审计。
-- **队列与执行恢复**：`flowforge.queue` 统一 `QueueTask`、`ClaimedTask` 租约、重试退避和死信；`CheckpointedWorkflowRunner` 在运行边界保存校验和检查点，恢复时只执行未完成节点。
+- **队列与执行恢复**：`flowforge.queue` 统一 `QueueTask`、`ClaimedTask` 租约、重试退避和死信；`flowforge.worker` 提供带单调 fencing token 的工作者租约、任务认领绑定、心跳失联判定与优雅停机；`CheckpointedWorkflowRunner` 在运行边界保存校验和检查点，恢复时只执行未完成节点。
 - **平台深化**：`portability` 导出版本化工作流包；`credentials` 管理结构化凭据与双版本轮换；`audit` 提供查询分页、哈希链报告与 JSONL 导出；`metering` 提供用量汇总和硬/软配额；`backup` 提供带完整性校验的 JSON/ZIP 备份与原子恢复。
 
 推荐的标准装配链路如下，测试 `tests/test_v05_e2e.py` 即按此链路覆盖创建→导入→鉴权触发→队列分发→转换与凭据执行→审计/计量→仪表盘→备份恢复：
@@ -1219,6 +1290,46 @@ if claim is not None:
         task_queue.ack(claim)
     except Exception as exc:
         task_queue.nack(claim, error=type(exc).__name__)
+```
+
+### 分布式工作者租约与心跳
+
+`flowforge.worker` 提供 `LeaseManager` 协议、可注入时钟的 `InMemoryLeaseManager`、`HeartbeatMonitor` 与 `WorkerRuntime`。每个租约资源维护单调递增的 fencing token：租约过期被接管或释放后重新获取时 token 继续递增，旧持有者的续约、释放与任务认领都会收到 `FencingTokenError`，从而阻止脑裂写入。任务认领同时绑定租约 token 与队列 receipt，并在有效租约下保证同一 `task_id` 唯一认领；`WorkerRuntime.shutdown()` 会先停止接收新任务，等待在途任务完成，再释放租约并返回 `ShutdownReport`。
+
+```python
+from flowforge import (
+    HeartbeatMonitor,
+    InMemoryLeaseManager,
+    InMemoryQueue,
+    QueueTask,
+    WorkerRuntime,
+)
+
+leases = InMemoryLeaseManager(default_ttl=30)
+heartbeats = HeartbeatMonitor(timeout=30)
+worker = WorkerRuntime("worker-1", leases, heartbeat_monitor=heartbeats)
+
+lease = worker.acquire_lease("worker:orders", ttl=15)
+lease = worker.heartbeat(lease, ttl=15)  # 续约并记录心跳序列
+
+task_queue = InMemoryQueue(visibility_timeout=15)
+task_queue.enqueue(QueueTask(task_id="run-1", payload={"workflow_id": "orders"}))
+queued = task_queue.dequeue(consumer=worker.worker_id)
+if queued is not None:
+    bound = worker.begin_task(
+        lease,
+        queued.task.task_id,
+        queue_receipt=queued.receipt,
+    )
+    try:
+        # 在持有有效租约与 fencing token 期间执行任务并确认队列
+        task_queue.ack(queued)
+    finally:
+        worker.finish_task(bound)
+
+# 失联监控：heartbeats.lost_workers() / require_alive()
+report = worker.shutdown(timeout=10)
+assert report.timed_out is False
 ```
 
 ## 运行测试

@@ -348,6 +348,78 @@ _NODE_SPECS: tuple[NodeSpec, ...] = (
     ),
     _spec(
         NodeType.ACTION,
+        "webhook_notify",
+        "POST a JSON webhook with SSRF checks, optional HMAC signing, and injectable transport.",
+        _object_schema(
+            {
+                "url": {"type": "string", "format": "uri"},
+                "payload": {"description": "JSON-compatible payload with template support"},
+                "json_body": {"description": "alias for payload"},
+                "headers": {"type": "object"},
+                "timeout": {"type": "number", "default": 10, "maximum": 300},
+                "raise_for_status": {"type": "boolean", "default": True},
+                "hmac_secret": {"type": "string", "writeOnly": True},
+                "hmac_header": {"type": "string", "default": "X-Webhook-Signature"},
+                "allow_private": {"type": "boolean", "default": False},
+            },
+            required=("url",),
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
+        "slack_notify",
+        "Send a Slack-compatible message with text and a validated blocks subset.",
+        _object_schema(
+            {
+                "url": {"type": "string", "format": "uri"},
+                "text": {"type": "string", "description": "message text or template"},
+                "blocks": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "maxItems": 50,
+                    "description": "Slack blocks subset: header, section, context, divider",
+                },
+                "headers": {"type": "object"},
+                "timeout": {"type": "number", "default": 10, "maximum": 300},
+                "raise_for_status": {"type": "boolean", "default": True},
+                "hmac_secret": {"type": "string", "writeOnly": True},
+                "hmac_header": {"type": "string", "default": "X-Webhook-Signature"},
+                "allow_private": {"type": "boolean", "default": False},
+            },
+            required=("url",),
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
+        "chat_webhook",
+        "Send Slack, Feishu/Lark, or DingTalk-compatible chat webhook payloads.",
+        _object_schema(
+            {
+                "provider": {
+                    "enum": ["generic", "slack", "feishu", "lark", "dingtalk"],
+                    "default": "generic",
+                },
+                "url": {"type": "string", "format": "uri"},
+                "text": {"type": "string", "description": "message text, message, or template"},
+                "blocks": {"type": "array", "items": {"type": "object"}},
+                "msg_type": {"enum": ["text"], "default": "text"},
+                "secret": {
+                    "type": "string",
+                    "writeOnly": True,
+                    "description": "DingTalk signing secret or optional HMAC secret",
+                },
+                "hmac_secret": {"type": "string", "writeOnly": True},
+                "hmac_header": {"type": "string", "default": "X-Webhook-Signature"},
+                "headers": {"type": "object"},
+                "timeout": {"type": "number", "default": 10, "maximum": 300},
+                "raise_for_status": {"type": "boolean", "default": True},
+                "allow_private": {"type": "boolean", "default": False},
+            },
+            required=("url",),
+        ),
+    ),
+    _spec(
+        NodeType.ACTION,
         "file_read",
         "Read a file inside the host-configured file_root with bounded size.",
         _object_schema(

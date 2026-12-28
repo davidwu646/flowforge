@@ -16,6 +16,7 @@ from . import (
     file_nodes,
     json_nodes,
     loop,
+    notify,
     primitives,
     subworkflow,
     switch as switch_module,
@@ -65,6 +66,15 @@ from .http_request import (
 )
 from .json_nodes import json_transform
 from .loop import for_each
+from .notify import (
+    SIGNATURE_HEADER,
+    ChatWebhookNode,
+    SlackNotifyNode,
+    WebhookNotifyNode,
+    chat_webhook,
+    slack_notify,
+    webhook_notify,
+)
 from .paths import extract_reference, get_path, validate_path
 from .primitives import manual_trigger, set_fields, transform
 from .switch import MAX_SWITCH_CASES, switch
@@ -125,6 +135,11 @@ def register_builtin_nodes(
         transport=transport,
         allow_private=allow_private,
     )
+    notify.register_handlers(
+        registry,
+        transport=transport,
+        allow_private=allow_private,
+    )
     file_nodes.register_handlers(registry, file_root=file_root)
     email_nodes.register_handlers(registry, email_transport=email_transport)
     subworkflow.register_handlers(
@@ -157,12 +172,17 @@ __all__ = [
     "NodeExecutionError",
     "NodeSpec",
     "NodeType",
+    "SIGNATURE_HEADER",
     "SendEmailNode",
+    "SlackNotifyNode",
     "SmtpTransport",
     "SubWorkflowNode",
     "SubWorkflowResolver",
     "Transport",
     "UnsafeUrlError",
+    "WebhookNotifyNode",
+    "ChatWebhookNode",
+    "chat_webhook",
     "compare_values",
     "csv_format",
     "csv_parse",
@@ -183,6 +203,7 @@ __all__ = [
     "node_catalog",
     "register_builtin_nodes",
     "send_email",
+    "slack_notify",
     "set_fields",
     "sort_rows",
     "sub_workflow",
@@ -191,4 +212,5 @@ __all__ = [
     "validate_http_url",
     "validate_path",
     "wait",
+    "webhook_notify",
 ]
