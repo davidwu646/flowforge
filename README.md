@@ -1332,6 +1332,46 @@ report = worker.shutdown(timeout=10)
 assert report.timed_out is False
 ```
 
+## 插件 SDK（v0.6）
+
+FlowForge 在 `flowforge.plugins` 下提供面向第三方的插件开发包，完整指南见 [`docs/plugins.md`](docs/plugins.md)。SDK 覆盖清单脚手架与 lint、插件注册与入口发现、节点适配与节点目录、权限策略、生命周期管理、配置解析、依赖约束求解、健康检查、钩子总线、目录检索、版本迁移、可观测性、测试工具包、示例插件、调用守卫、清单完整性与 HMAC 签名、作者 CLI，以及可移植插件 ZIP 包的打包与解包。
+
+```python
+from flowforge.plugins import (
+    GuardPolicy,
+    PluginInvocationGuard,
+    lint_manifest,
+    pack_bundle,
+    register_examples,
+    scaffold_manifest,
+    sign_manifest,
+    unpack_bundle,
+    verify_signature,
+)
+
+manifest = scaffold_manifest("text-tools", "Text statistics plugin")
+assert lint_manifest(manifest).ok
+
+key = b"0123456789abcdef"
+signature = sign_manifest(manifest, key)
+assert verify_signature(manifest, signature, key)
+
+bundle = pack_bundle(manifest, {"text_tools.py": b"# plugin implementation\n"})
+contents = unpack_bundle(bundle)
+assert contents.manifest == manifest
+
+guard = PluginInvocationGuard(GuardPolicy(allowed_permissions=frozenset({"network"})))
+result = guard.invoke(
+    register_examples()["text_stats"],
+    "hello flowforge",
+    permissions={"network"},
+    payload="hello flowforge",
+)
+assert result.value == {"char_count": 15, "word_count": 2, "line_count": 1}
+```
+
+`flowforge.plugins` 默认导出全部插件子模块的公开 API，可直接从包根导入。
+
 ## 运行测试
 
 测试仅使用标准库 `unittest`，在仓库根目录执行：
@@ -1359,6 +1399,9 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 `tests/test_v05_e2e.py` 串联可移植工作流包、鉴权/限流/幂等中间件、两级队列与租约、转换节点与
 凭据引用、检查点恢复、审计查询、用量配额、仪表盘挂载以及 JSON/ZIP 备份原子恢复，并覆盖
 401/403/429、凭据解析失败、备份篡改与冲突策略等错误路径。
+插件 SDK 测试覆盖清单、注册、权限、生命周期、配置、依赖、健康、钩子、目录、迁移、可观测性、
+脚手架、测试工具包、示例、守卫、完整性、签名、作者 CLI 与插件包，并由
+`tests/test_plugin_integration.py` 串联端到端流程。
 
 ## 路线图
 
@@ -1369,6 +1412,6 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 - **v0.3 节点库**：已完成（manual/set_fields/json/csv/if/switch/for_each/wait/http_request、集合运算 filter/sort/group/dedupe、file_read/file_write/file_list、send_email、sub_workflow）。
 - **v0.4 持久化与 API**：已完成（2026-12-28，版本 0.4.0：API 密钥/权限、审计哈希链、限流/幂等、可观测性，以及内存/SQLite 仓储、Outbox、SecretVault、`WorkflowService`、WSGI REST API、CLI、Docker/CI）；PostgreSQL、SQLAlchemy 与 Redis 适配仍为后续。
 - **v0.5 前端仪表盘与平台深化**：已完成（2026-12-28，版本 0.5.0：零构建运行监控仪表盘及严格 CSP/WSGI 挂载、统一任务队列/租约与 Redis Streams 适配、WSGI 鉴权限流幂等审计中间件、审计查询导出、可移植工作流包、检查点恢复、凭据管理与轮换、版本/差异管理、用量计量配额、JSON/ZIP 备份与原子恢复）；拖拽流程编辑器和独立日志视图留待后续可视化迭代。
-- **v0.6 插件 SDK 与生态**：未开始（第三方节点 SDK、示例插件、文档站）。
+- **v0.6 插件 SDK 与生态**：已完成（2026-12-29，版本 0.6.0：完整插件 SDK、示例插件、作者 CLI、可移植插件包、调用守卫、签名与完整性校验、测试工具包，以及 [`docs/plugins.md`](docs/plugins.md) 开发指南）。
 
 > Note: `docs/ci.yml` is the GitHub Actions workflow; copy it to `.github/workflows/ci.yml` to enable CI (the push token lacks `workflow` scope).
