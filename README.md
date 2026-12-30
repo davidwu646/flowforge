@@ -1415,3 +1415,67 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 - **v0.6 插件 SDK 与生态**：已完成（2026-12-29，版本 0.6.0：完整插件 SDK、示例插件、作者 CLI、可移植插件包、调用守卫、签名与完整性校验、测试工具包，以及 [`docs/plugins.md`](docs/plugins.md) 开发指南）。
 
 > Note: `docs/ci.yml` is the GitHub Actions workflow; copy it to `.github/workflows/ci.yml` to enable CI (the push token lacks `workflow` scope).
+
+## 分布式执行与可靠性（v0.7）
+
+FlowForge v0.7 将执行能力扩展为可分布式部署的可靠工作流平台：任务通过带校验和与重试预算的信封进入队列，由 Worker Runtime 并发处理；人类审批、表达式、字段映射与模板驱动业务输入；事务 Outbox 保证事件至少一次投递并支持消费端去重；查询引擎提供筛选、排序与游标分页；SLO 与业务日历/SLA 提供可量化的服务保障。
+
+- **分布式执行**（[`docs/execution.md`](docs/execution.md)）：任务信封、规范序列化与校验和、优先级队列、Worker Runtime/处理器注册、围栏结果存储、重试与熔断、一致性路由、租约恢复、取消令牌、死信与重放。
+- **审批流程**（[`docs/approvals.md`](docs/approvals.md)）：审批请求与决策、any-one/all/majority/quorum 策略、多级升级、提醒、过期处理、委托与休假、职责分离、幂等与审计事件。
+- **表达式**（[`docs/expressions.md`](docs/expressions.md)）：安全表达式求值、布尔与比较运算、集合/字符串/日期函数、路径访问与模板渲染，禁止任意代码执行。
+- **数据映射**（[`docs/mapping.md`](docs/mapping.md)）：JSONPath 风格来源路径、目标路径、类型转换、默认值、条件规则、必填/唯一校验与映射报告。
+- **事务 Outbox**（[`docs/outbox.md`](docs/outbox.md)）：追加幂等、租约认领与围栏、指数退避、死信与重排、有序分区、消费端去重、统计与快照。
+- **查询引擎**（[`docs/query.md`](docs/query.md)）：类型化字段 Schema、筛选表达式、自然/多字段排序、偏移分页与签名游标分页（篡改检测、过期与筛选指纹绑定）。
+- **工作流模板**（[`docs/templates.md`](docs/templates.md)）：参数声明与校验、默认值/枚举/数值约束、模板注册表与版本管理、实例化与密钥参数脱敏。
+- **SLO 指标**（[`docs/slo.md`](docs/slo.md)）：滚动窗口与分桶计数器、直方图分位数、错误预算、燃烧率、多窗口告警、预测与 Markdown/JSON 报告。
+- **业务日历与 SLA**（[`docs/calendar.md`](docs/calendar.md)）：不可变业务日历、时区/DST 感知的工作时间运算、节假日/例外工作日/半日、日历代数与注册表、SLA 策略/追踪/暂停恢复、升级与违约事件及统计。
+
+```python
+from datetime import datetime, time, timedelta, timezone
+from flowforge.approvals import ApprovalPolicy, ApprovalService, Verdict
+from flowforge.calendar import BusinessCalendar, SlaPolicy, SlaService, TimeRange
+from flowforge.expressions import evaluate
+from flowforge.mapping import MappingEngine
+from flowforge.templates import TemplateParameter, WorkflowTemplate, instantiate
+
+template = WorkflowTemplate(
+    template_id="orders",
+    name="Orders",
+    version="1.0.0",
+    parameters=[TemplateParameter("region", "string")],
+    definition={"region": "{{param.region}}", "approval_above": 100},
+)
+config = instantiate(template, {"region": "us"})
+mapped, report = MappingEngine(
+    [{"target_path": "amount", "source_path": "$.amount", "transform": "to_int"}]
+).apply({"amount": "125"})
+assert report.ok
+
+if evaluate("amount > approval_above", {**mapped, **config}):
+    approvals = ApprovalService()
+    request = approvals.create(
+        request_id="order-1",
+        run_id="run-1",
+        workflow_id="orders",
+        node_id="approval",
+        title="Approve order",
+        requester="api",
+        approver_users=("reviewer",),
+        policy=ApprovalPolicy.any_one(),
+        expires_at=approvals.current_time() + timedelta(hours=2),
+    )
+    decided = approvals.decide(request.request_id, "reviewer", Verdict.APPROVE)
+
+calendar = BusinessCalendar(
+    "support",
+    "UTC",
+    weekday_hours=[(TimeRange(time(9), time(17)),)] * 5 + [(), ()],
+)
+sla = SlaService(calendar)
+sla.start_ticket(
+    "order-1",
+    SlaPolicy("order-sla", timedelta(hours=1), timedelta(hours=4)),
+    now=datetime(2026, 1, 5, 9, tzinfo=timezone.utc),
+)
+sla.record_response("order-1", decided.decisions[0].decided_at)
+```
