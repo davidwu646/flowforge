@@ -481,7 +481,7 @@ class V05Environment:
 
 class V05EndToEndTests(unittest.TestCase):
     def test_version_is_v05(self) -> None:
-        self.assertEqual(__version__, "0.7.0")
+        self.assertEqual(__version__, "0.8.0")
 
     def test_full_v05_chain_from_portable_import_to_backup_restore(self) -> None:
         source = V05Environment()

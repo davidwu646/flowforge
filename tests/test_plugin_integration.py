@@ -162,7 +162,7 @@ class PluginSdkSurfaceTests(unittest.TestCase):
                 )
 
     def test_version_metadata_is_consistent(self) -> None:
-        self.assertEqual(flowforge.__version__, "0.7.0")
+        self.assertEqual(flowforge.__version__, "0.8.0")
 
         pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
         pyproject = pyproject_path.read_text(encoding="utf-8")

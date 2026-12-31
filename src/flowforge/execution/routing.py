@@ -36,7 +36,7 @@ from .hashing import (
 )
 from .reliability import CircuitState, MonotonicClockLike
 
-DEFAULT_WORKER_VERSION: Final[str] = "0.7.0"
+DEFAULT_WORKER_VERSION: Final[str] = "0.8.0"
 DEFAULT_FAILURE_THRESHOLD: Final[int] = 3
 DEFAULT_FAILURE_COOLDOWN: Final[float] = 30.0
 DEFAULT_RECENT_FAILURE_WINDOW: Final[float] = 60.0

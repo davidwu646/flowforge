@@ -13,6 +13,8 @@
 - v0.5 前端仪表盘与平台深化：已完成（2026-12-28，版本 0.5.0）；交付零构建运行监控仪表盘（工作流/运行/节点详情、筛选搜索、自动刷新、严格 CSP 与 WSGI 挂载），以及统一任务队列/租约与 Redis Streams 协议适配、WSGI 鉴权限流幂等审计中间件、审计查询导出、可移植工作流包、检查点恢复、凭据管理与轮换、工作流版本/差异、用量计量配额、JSON/ZIP 备份与原子恢复；拖拽流程编辑器与独立日志视图留待后续可视化迭代
 - v0.6 插件 SDK 与生态：已完成（2026-12-29，版本 0.6.0）；交付插件清单/注册/加载/适配与节点目录、权限与生命周期、配置/依赖/健康/钩子/目录/迁移/可观测性、脚手架与测试工具包、示例插件、调用守卫、完整性与 HMAC 签名、作者 CLI、可移植插件包（ZIP 打包/解包）及开发指南 `docs/plugins.md`
 - v0.7 分布式执行与可靠性：已完成（2026-12-30，版本 0.7.0）；交付分布式执行与可靠性原语、审批流程、表达式、数据映射、事务 Outbox 调度与去重、游标查询引擎、工作流模板、SLO 预算/燃烧率告警、业务日历与 SLA 追踪，以及对应包文档（`docs/execution.md`、`docs/approvals.md`、`docs/expressions.md`、`docs/mapping.md`、`docs/outbox.md`、`docs/query.md`、`docs/templates.md`、`docs/slo.md`、`docs/calendar.md`）
+- v0.8 可视化编辑器后端与生产适配：已完成（2026-12-31，版本 0.8.0）；交付 editor 文档/操作/历史/patch/布局/路由/诊断/编译/互换/协作、editor_api WSGI 接口、PostgreSQL/Redis 适配、runtime 执行运行时、streaming 事件流与 SSE、search 全文检索、metrics 指标与健康、config 配置与部署、notifications 通知渠道、editor CLI 子命令、性质测试与性能基准，以及对应包文档
+- v0.9 展望：前端拖拽编辑器 UI、真实 PostgreSQL/Redis 联调、多租户深化、性能优化
 - 持续：性能、审计日志、多租户
 
 每日迭代：5 账号依次用 Codex 写不同模块，测试通过后提交 GitHub（davidwu646/flowforge 或 flowforge-platform），commit message 说明当日迭代。

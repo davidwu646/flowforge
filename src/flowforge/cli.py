@@ -17,6 +17,14 @@ from typing import Any, NoReturn, TextIO
 from wsgiref.simple_server import make_server
 
 from . import __version__
+from .cli_editor import (
+    editor_compile,
+    editor_export,
+    editor_import,
+    editor_layout,
+    editor_stats,
+    editor_validate,
+)
 from .app import (
     BadRequestError,
     NotFoundError,
@@ -105,11 +113,22 @@ class CliRuntimeError(RuntimeError):
 
 
 class _CliArgumentParser(argparse.ArgumentParser):
+    def exit(self, status: int = 0, message: str | None = None) -> NoReturn:
+        if message:
+            sys.stderr.write(message)
+        raise _ParserExit(status)
+
     def error(self, message: str) -> NoReturn:
         raise CliInputError(
             f"Invalid command line: {message}",
             details={"usage": self.format_usage().strip()},
         )
+
+
+class _ParserExit(Exception):
+    def __init__(self, status: int) -> None:
+        self.status = int(status)
+        super().__init__(status)
 
 
 def _reject_json_constant(value: str) -> Any:
@@ -196,6 +215,7 @@ def _emit_error(
     details: Mapping[str, Any] | None = None,
     issues: Sequence[Mapping[str, Any]] | None = None,
     traceback_text: str | None = None,
+    stream: TextIO | None = None,
 ) -> None:
     payload: dict[str, Any] = {
         "error": {
@@ -208,7 +228,7 @@ def _emit_error(
         payload["issues"] = _sanitize_value(list(issues))
     if traceback_text:
         payload["traceback"] = _redact_text(traceback_text)
-    _emit_json(payload, stream=sys.stderr)
+    _emit_json(payload, stream=sys.stderr if stream is None else stream)
 
 
 def _format_traceback(error: BaseException) -> str:
@@ -778,6 +798,87 @@ def _subparser(
     return parser
 
 
+_EDITOR_FORMATS = {
+    "flowforge-editor",
+    "flowforge-generic",
+    "generic",
+    "n8n",
+    "n8n-workflow",
+    "native",
+}
+
+
+def _editor_format_name(value: str) -> str:
+    return value.strip().lower().replace("_", "-")
+
+
+def _resolve_editor_output(args: argparse.Namespace) -> str | None:
+    return (
+        getattr(args, "output_option", None)
+        or getattr(args, "out_path", None)
+        or None
+    )
+
+
+def _resolve_editor_format(args: argparse.Namespace) -> str:
+    option = getattr(args, "format_option", None)
+    if option:
+        return option
+    positional = getattr(args, "format_args", None) or []
+    if positional:
+        return positional[0]
+    return getattr(args, "format", None) or "native"
+
+
+def _resolve_editor_import_args(args: argparse.Namespace) -> tuple[str, str]:
+    values = list(getattr(args, "format_args", None) or [])
+    format_name = getattr(args, "format_option", None) or None
+    output = getattr(args, "output_option", None) or None
+    if len(values) > 2:
+        raise CliInputError("editor import accepts FORMAT and OUTPUT")
+    if len(values) == 2:
+        first, second = values
+        if _editor_format_name(first) in _EDITOR_FORMATS or format_name:
+            format_name = format_name or first
+            output = output or second
+        else:
+            output = output or first
+            format_name = format_name or second
+    elif len(values) == 1:
+        value = values[0]
+        if _editor_format_name(value) in _EDITOR_FORMATS and not format_name:
+            format_name = value
+        elif output is None:
+            output = value
+        elif format_name is None:
+            format_name = value
+        else:
+            raise CliInputError("editor import received too many positional values")
+    if not format_name or not output:
+        raise CliInputError("editor import requires FORMAT and output path")
+    return format_name, output
+
+
+def _command_editor(args: argparse.Namespace) -> int:
+    writer = sys.stdout.write
+    command = args.editor_command
+    if command == "validate":
+        return editor_validate(args.path, writer)
+    if command == "compile":
+        return editor_compile(args.path, writer)
+    if command == "layout":
+        output = _resolve_editor_output(args) or args.path
+        return editor_layout(args.path, output, writer)
+    if command == "export":
+        return editor_export(args.path, _resolve_editor_format(args), writer)
+    if command == "import":
+        format_name, output = _resolve_editor_import_args(args)
+        return editor_import(args.path, format_name, output, writer)
+    if command == "stats":
+        return editor_stats(args.path, writer)
+    raise CliInputError(f"unknown editor subcommand: {command}")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = _CliArgumentParser(
         prog="python -m flowforge.cli",
@@ -815,6 +916,64 @@ def _build_parser() -> argparse.ArgumentParser:
     import_parser.add_argument("--replace", "--force", action="store_true", dest="replace")
     import_parser.add_argument("--dry-run", action="store_true")
     import_parser.set_defaults(handler=_command_import)
+
+    editor_parser = _subparser(
+        subparsers,
+        "editor",
+        "validate, compile, lay out, import, export, or inspect editor documents",
+    )
+    editor_commands = editor_parser.add_subparsers(dest="editor_command", required=True)
+
+    editor_validate_parser = _subparser(
+        editor_commands, "validate", "lint an editor document JSON file"
+    )
+    editor_validate_parser.add_argument("path", help="path to editor document JSON")
+    editor_validate_parser.set_defaults(handler=_command_editor)
+
+    editor_compile_parser = _subparser(
+        editor_commands, "compile", "compile an editor document JSON file"
+    )
+    editor_compile_parser.add_argument("path", help="path to editor document JSON")
+    editor_compile_parser.set_defaults(handler=_command_editor)
+
+    editor_layout_parser = _subparser(
+        editor_commands, "layout", "apply automatic layout and write the document"
+    )
+    editor_layout_parser.add_argument("path", help="path to editor document JSON")
+    editor_layout_parser.add_argument("out_path", nargs="?", help="output document path")
+    editor_layout_parser.add_argument("-o", "--output", "--out", dest="output_option")
+    editor_layout_parser.set_defaults(handler=_command_editor)
+
+    editor_export_parser = _subparser(
+        editor_commands, "export", "export an editor document as JSON"
+    )
+    editor_export_parser.add_argument("path", help="path to editor document JSON")
+    editor_export_parser.add_argument(
+        "format_args", nargs="*", metavar="FORMAT", help="generic, n8n, or native"
+    )
+    editor_export_parser.add_argument(
+        "-f", "--format", dest="format_option", help="generic, n8n, or native"
+    )
+    editor_export_parser.set_defaults(handler=_command_editor)
+
+    editor_import_parser = _subparser(
+        editor_commands, "import", "import a JSON payload as an editor document"
+    )
+    editor_import_parser.add_argument("path", help="path to interchange JSON input")
+    editor_import_parser.add_argument(
+        "format_args", nargs="*", metavar="FORMAT_OR_OUTPUT"
+    )
+    editor_import_parser.add_argument("-o", "--output", "--out", dest="output_option")
+    editor_import_parser.add_argument(
+        "-f", "--format", dest="format_option", help="generic, n8n, or native"
+    )
+    editor_import_parser.set_defaults(handler=_command_editor)
+
+    editor_stats_parser = _subparser(
+        editor_commands, "stats", "print editor document counts and bounds"
+    )
+    editor_stats_parser.add_argument("path", help="path to editor document JSON")
+    editor_stats_parser.set_defaults(handler=_command_editor)
 
     doctor_parser = _subparser(subparsers, "doctor", "run environment self-checks")
     doctor_parser.set_defaults(handler=_command_doctor)
@@ -866,6 +1025,7 @@ def _report_error(
     exit_code: int,
     verbose: bool,
     issues: Sequence[Mapping[str, Any]] | None = None,
+    stream: TextIO | None = None,
 ) -> int:
     _emit_error(
         code,
@@ -873,8 +1033,16 @@ def _report_error(
         details=_error_details(error),
         issues=issues,
         traceback_text=_format_traceback(error) if verbose else None,
+        stream=stream,
     )
     return exit_code
+
+
+def _is_editor_invocation(arguments: Sequence[str]) -> bool:
+    for argument in arguments:
+        if not argument.startswith("-"):
+            return argument == "editor"
+    return False
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -884,6 +1052,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         args = _build_parser().parse_args(raw_arguments)
         verbose = bool(getattr(args, "verbose", verbose))
         return int(args.handler(args))
+    except _ParserExit as exc:
+        return exc.status
     except KeyboardInterrupt:
         _emit_error("INTERRUPTED", "Operation interrupted")
         return EXIT_INTERRUPTED
@@ -894,6 +1064,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             exit_code=EXIT_INPUT_ERROR,
             verbose=verbose,
             issues=error.issues or None,
+            stream=sys.stdout if _is_editor_invocation(raw_arguments) else None,
         )
     except CliRuntimeError as error:
         return _report_error(

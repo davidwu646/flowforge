@@ -1479,3 +1479,18 @@ sla.start_ticket(
 )
 sla.record_response("order-1", decided.decisions[0].decided_at)
 ```
+
+## 可视化编辑器后端与生产适配（v0.8）
+
+FlowForge v0.8（版本 0.8.0）补齐可视化编辑器的后端地基与生产部署适配，核心仍零第三方依赖。新增包：`flowforge.editor`、`flowforge.editor_api`、`flowforge.adapters`、`flowforge.runtime`、`flowforge.streaming`、`flowforge.search`、`flowforge.metrics`、`flowforge.config`、`flowforge.notifications`：
+
+- **编辑器文档模型**（[`docs/editor.md`](docs/editor.md)）：不可变文档/节点/边/组、几何与视口变换、命令式操作与撤销历史、结构化 diff/patch、分层自动布局与正交连线路由、框选/对齐/分布、小地图、静态诊断 lint、编译为可执行工作流、原生/通用/n8n 格式互换（凭据剥离）、多人协作 presence/版本向量/三方合并。
+- **编辑器 API**（[`docs/editor-api.md`](docs/editor-api.md)）：WSGI REST 接口，乐观锁、批量操作、服务端 undo/redo、布局/编译/lint、导入导出、ETag。
+- **生产适配器**（[`docs/adapters.md`](docs/adapters.md)）：PostgreSQL（连接池、版本化迁移、仓储、乐观锁、读写分离、慢查询指纹）与 Redis（分布式锁、缓存防击穿、Pub/Sub、限流、幂等键），均以协议注入、无硬依赖。
+- **执行运行时**（[`docs/runtime.md`](docs/runtime.md)）：幂等提交、优先级调度、租约、心跳与过期回收、取消、重试退避、拓扑执行与分支失败策略、快照崩溃恢复。
+- **事件流**（[`docs/streaming.md`](docs/streaming.md)）：事件 Hub（回放不重不漏、慢消费者背压策略）、SSE 编解码（分块/UTF-8 安全）、WSGI 流式响应与 Last-Event-ID 续传。
+- **全文检索**（[`docs/search.md`](docs/search.md)）：中英文分词、查询语法（短语/通配/字段限定）、BM25、字段加权、安全高亮、增量索引。
+- **指标与健康**（[`docs/metrics.md`](docs/metrics.md)）：Prometheus 兼容 Counter/Gauge/Histogram/Summary、文本 exposition 渲染与解析、健康检查聚合。
+- **配置与部署**（[`docs/deployment.md`](docs/deployment.md)）：环境变量/dotenv 配置、dev/test/prod 预设、生产安全检查、Docker Compose 含 PostgreSQL/Redis 健康检查。
+- **通知**（[`docs/notifications.md`](docs/notifications.md)）：Webhook（HMAC 签名）/Email/Slack 渠道、偏好路由、静默时段、模板渲染、失败降级与去重。
+- **CLI**（[`docs/cli.md`](docs/cli.md)）：`editor validate/compile/layout/export/import/stats` 子命令。

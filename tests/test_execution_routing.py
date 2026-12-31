@@ -89,7 +89,7 @@ class WorkerNodeTests(unittest.TestCase):
         self.assertEqual(node.capacity, 1)
         self.assertEqual(node.labels, {})
         self.assertIsNone(node.zone)
-        self.assertEqual(node.version, "0.7.0")
+        self.assertEqual(node.version, "0.8.0")
         self.assertTrue(node.healthy)
         self.assertEqual(node.running_tasks, 0)
         self.assertEqual(node.running, 0)
