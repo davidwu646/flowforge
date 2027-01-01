@@ -1494,3 +1494,17 @@ FlowForge v0.8（版本 0.8.0）补齐可视化编辑器的后端地基与生产
 - **配置与部署**（[`docs/deployment.md`](docs/deployment.md)）：环境变量/dotenv 配置、dev/test/prod 预设、生产安全检查、Docker Compose 含 PostgreSQL/Redis 健康检查。
 - **通知**（[`docs/notifications.md`](docs/notifications.md)）：Webhook（HMAC 签名）/Email/Slack 渠道、偏好路由、静默时段、模板渲染、失败降级与去重。
 - **CLI**（[`docs/cli.md`](docs/cli.md)）：`editor validate/compile/layout/export/import/stats` 子命令。
+
+## 平台深化与多租户（v0.9）
+
+FlowForge v0.9（版本 0.9.0）面向多租户生产使用补齐平台层能力，核心仍零第三方依赖。新增包：`flowforge.rbac`、`flowforge.identity`、`flowforge.webhooks`、`flowforge.storage`、`flowforge.privacy`、`flowforge.feature_flags`、`flowforge.openapi`、`flowforge.environments`、`flowforge.forms`：
+
+- **RBAC**（[`docs/rbac.md`](docs/rbac.md)）：`resource:action` 权限与通配符、角色继承与环检测、deny 优先、租户/所有者条件、决策解释轨迹、默认角色种子、状态导出导入。
+- **Identity**（[`docs/identity.md`](docs/identity.md)）：PBKDF2 密码哈希与历史、强度评分、登录锁定、会话滑动/绝对过期与并发上限、邀请令牌（仅存哈希）、TOTP MFA 与恢复码。
+- **Webhooks**（[`docs/webhooks.md`](docs/webhooks.md)）：出站事件扇出、HMAC 签名与密钥轮换、指数退避重试与 Retry-After、熔断器、死信、SSRF 防护。
+- **Storage**（[`docs/storage.md`](docs/storage.md)）：租户隔离键、内存/本地磁盘原子后端、分片上传、租户配额、预签名 URL、生命周期规则、分页列表。
+- **Privacy**（[`docs/privacy.md`](docs/privacy.md)）：PII 检测（Luhn/IBAN/身份证校验等）与脱敏策略、保留策略与法律保全、主体数据导出/擦除证书、同意管理。
+- **Feature Flags**（[`docs/feature-flags.md`](docs/feature-flags.md)）：定向规则（多运算符/语义版本）、确定性灰度分桶、评估原因与统计、快照与状态导入导出。
+- **OpenAPI**（[`docs/openapi.md`](docs/openapi.md)）：OpenAPI 3.1 文档构建、JSON Schema 子集校验、文档结构校验、WSGI `/openapi.json` 与自包含文档页（ETag/CSP）。
+- **Environments**（[`docs/environments.md`](docs/environments.md)）：环境变量继承链与差异、工作流快照哈希、发布晋升（四眼审批/层级顺序/必填变量）、回滚、漂移检测。
+- **Forms**（[`docs/forms.md`](docs/forms.md)）：人任务表单模式、条件可见与计算字段、提交校验与错误收集、无障碍 HTML 渲染、任务生命周期与 SLA/升级/委派。

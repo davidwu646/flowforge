@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowforge"
-version = "0.8.0"
+version = "0.9.0"
 description = "Open-source workflow automation platform with a dependency-free core DAG engine."
 readme = "README.md"
 requires-python = ">=3.12"
