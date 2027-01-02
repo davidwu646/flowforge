@@ -1,6 +1,6 @@
 """Public API for the FlowForge workflow automation platform."""
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 from .backup import (
     BACKUP_FORMAT,

@@ -13,7 +13,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 class V08ReleaseTests(unittest.TestCase):
     def test_version_at_least_080(self) -> None:
-        self.assertGreaterEqual(__version__, "0.8.0")
+        parsed = tuple(int(part) for part in __version__.split("."))
+        self.assertGreaterEqual(parsed, (0, 8, 0))
 
     def test_pyproject_version_matches(self) -> None:
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")

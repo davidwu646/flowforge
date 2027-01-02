@@ -23,7 +23,7 @@ DOCS = (
 
 class V09ReleaseTests(unittest.TestCase):
     def test_version_is_090(self) -> None:
-        self.assertEqual(__version__, "0.9.0")
+        self.assertEqual(__version__, "0.10.0")
 
     def test_pyproject_version_matches(self) -> None:
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -33,14 +33,14 @@ class V09ReleaseTests(unittest.TestCase):
 
     def test_readme_documents_v09(self) -> None:
         text = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("0.9.0", text)
+        self.assertIn("0.10.0", text)
         for name in PACKAGES:
             self.assertIn(name, text)
 
     def test_plan_marks_v09_complete(self) -> None:
         text = (ROOT / "PLAN.md").read_text(encoding="utf-8")
         self.assertIn("v0.9", text)
-        self.assertIn("0.9.0", text)
+        self.assertIn("0.10.0", text)
         self.assertIn("已完成", text)
 
     def test_v09_docs_exist(self) -> None:

@@ -24,7 +24,7 @@ from flowforge import (
 
 class V04EndToEndTests(unittest.TestCase):
     def test_auth_rate_limit_idempotency_audit_and_metrics(self) -> None:
-        self.assertEqual(__version__, "0.9.0")
+        self.assertEqual(__version__, "0.10.0")
         now = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
         monotonic_now = 0.0
         audit = InMemoryAuditLog()

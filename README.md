@@ -1508,3 +1508,11 @@ FlowForge v0.9（版本 0.9.0）面向多租户生产使用补齐平台层能力
 - **OpenAPI**（[`docs/openapi.md`](docs/openapi.md)）：OpenAPI 3.1 文档构建、JSON Schema 子集校验、文档结构校验、WSGI `/openapi.json` 与自包含文档页（ETag/CSP）。
 - **Environments**（[`docs/environments.md`](docs/environments.md)）：环境变量继承链与差异、工作流快照哈希、发布晋升（四眼审批/层级顺序/必填变量）、回滚、漂移检测。
 - **Forms**（[`docs/forms.md`](docs/forms.md)）：人任务表单模式、条件可见与计算字段、提交校验与错误收集、无障碍 HTML 渲染、任务生命周期与 SLA/升级/委派。
+
+## 可观测与商业化（v0.10）
+
+FlowForge v0.10（版本 0.10.0）补齐生产可观测性与商业化基础能力，核心仍零第三方依赖。新增包：`flowforge.tracing`、`flowforge.alerts`、`flowforge.billing`：
+
+- **Tracing**（[`docs/tracing.md`](docs/tracing.md)）：Span 生命周期与工作流追踪、W3C traceparent/tracestate 与 baggage 上下文传播、采样策略、同步/批量处理器及内存与 JSON Lines 导出器。
+- **Alerts**（[`docs/alerts.md`](docs/alerts.md)）：告警模型与指纹去重、确认/解决/过期生命周期、标签匹配与路由、静默与抑制、分组调度，以及通知去重、重试退避与分发。
+- **Billing**（[`docs/billing.md`](docs/billing.md)）：多币种 Money 运算、阶梯定价与用量计费、折扣/优惠券/税费、发票与支付状态流转、FIFO 额度账本及订阅试用与按比例计费。
